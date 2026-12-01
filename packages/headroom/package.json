@@ -1,6 +1,6 @@
 {
 	"name": "@codesook/omp-headroom",
-	"version": "2.1.1",
+	"version": "3.0.0",
 	"type": "module",
 	"description": "Headroom context compression bridge for oh-my-pi",
 	"license": "MIT",
@@ -20,17 +20,17 @@
 		"README.md"
 	],
 	"peerDependencies": {
-		"@oh-my-pi/pi-coding-agent": ">=18.2.8",
-		"@oh-my-pi/pi-tui": ">=18.2.8",
-		"@oh-my-pi/pi-ai": ">=18.2.8"
+		"@oh-my-pi/pi-coding-agent": ">=19.4.0",
+		"@oh-my-pi/pi-tui": ">=19.4.0",
+		"@oh-my-pi/pi-ai": ">=19.4.0"
 	},
 	"dependencies": {
-		"@codesook/omp-shared-display": "^1.1.0"
+		"@codesook/omp-shared-display": "^2.0.0"
 	},
 	"devDependencies": {
-		"@oh-my-pi/pi-coding-agent": "18.2.8",
-		"@oh-my-pi/pi-tui": "18.2.8",
-		"@oh-my-pi/pi-ai": "18.2.8",
+		"@oh-my-pi/pi-coding-agent": "19.4.0",
+		"@oh-my-pi/pi-tui": "19.4.0",
+		"@oh-my-pi/pi-ai": "19.4.0",
 		"@codesook/omp-shared-display": "workspace:*",
 		"bun-types": "latest",
 		"typescript": "latest"

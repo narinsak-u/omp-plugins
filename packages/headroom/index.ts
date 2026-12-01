@@ -1,9 +1,6 @@
-import type { ContextEvent, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import {
-	Text,
-	matchesKey,
-	type Component,
-} from "@oh-my-pi/pi-tui";
+import type { ContextEvent, ExtensionAPI, ExtensionContext, ExtensionRows } from "@oh-my-pi/pi-coding-agent";
+import { wrap } from "@oh-my-pi/pi-tui/text/width";
+import { keyOf } from "@codesook/omp-shared-display/tui";
 import {
 	CODESOOK_OMP_CONFIG_CHANGED,
 	isRecord as isConfigRecord,
@@ -619,28 +616,22 @@ async function showReadOnlyOverlay(
 		return;
 	}
 
-	await ctx.ui.custom<void>((tui, _theme, _keybindings, done) => {
+	await ctx.ui.custom<void>((ui, _theme, _keybindings, done) => {
 		let state: "loading" | "ready" | "error" = "loading";
 		let content = "Loading…";
 		let closed = false;
 		const refresh = (): void => {
-			if (!closed) tui.requestRender();
+			if (!closed) ui.requestRender();
 		};
-		const component: Component = {
-			render(width: number): readonly string[] {
+		const component: ExtensionRows = {
+			render(width: number): string[] {
 				const body = state === "error" ? `Error: ${content}` : content;
-				return [title, ...new Text(body, 1, 0).render(width), "Enter/Esc close"];
+				const lines = wrap(body, Math.max(1, width - 2)).map(line => ` ${line}`);
+				return [title, ...lines, "Enter/Esc close"];
 			},
 			handleInput(data: string): void {
-				if (
-					matchesKey(data, "enter") ||
-					matchesKey(data, "return") ||
-					matchesKey(data, "escape") ||
-					matchesKey(data, "esc") ||
-					data === "\r" ||
-					data === "\n" ||
-					data === "\x1b"
-				) {
+				const key = keyOf(data);
+				if (key === "enter" || key === "escape" || data === "\r" || data === "\n" || data === "\x1b") {
 					closed = true;
 					done(undefined);
 				}

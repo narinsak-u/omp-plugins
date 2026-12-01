@@ -59,7 +59,7 @@ test("settings initialization uses saved values, shows its result in place, and 
 				confirm: async () => { throw new Error("No hidden confirmation inside focused settings"); },
 				notify() { throw new Error("Initialization result must stay visible inside settings"); },
 				custom: async builder => {
-					const component = builder({ terminal: { rows: 24 }, requestRender() {} }, { fg: (_color, text) => text, bold: text => text }, {}, () => { closed = true; });
+					const component = builder({ size: () => ({ rows: 24, columns: 80 }), requestRender() {} }, { fg: (_color, text) => text, bold: text => text }, {}, () => { closed = true; });
 					if (action === "cancel") {
 						component.handleInput("\\x1b");
 						assert.equal(closed, true);

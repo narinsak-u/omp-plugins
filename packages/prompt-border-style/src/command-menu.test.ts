@@ -37,13 +37,13 @@ function runCommandScenario(scenario: string): void {
 		// Assert the host's real project, session, settings and auth storage paths before any operation.
 		const dirs = await import(${JSON.stringify(import.meta.resolve("@oh-my-pi/pi-utils/dirs", import.meta.resolve("@oh-my-pi/pi-coding-agent/config/settings")))});
 		for (const value of [dirs.getAgentDir(), dirs.getAgentDbPath(), dirs.getSessionsDir(), dirs.getConfigRootDir(), dirs.getProjectAgentDir(root), path.join(dirs.getAgentDir(), "auth.json"), path.join(dirs.getAgentDir(), "config.yml"), path.join(dirs.getProjectAgentDir(root), "config.yml")]) assert.ok(value.startsWith(root + path.sep), value);
-		// The real editor needs the host singleton; keep it entirely in memory.
+		// The composer needs the host settings singleton; keep it entirely in memory.
 		const { Settings } = await import(${JSON.stringify(import.meta.resolve("@oh-my-pi/pi-coding-agent/config/settings"))});
 		await Settings.init({ inMemory: true, cwd: root, agentDir: process.env.PI_CODING_AGENT_DIR });
-		const commands = new Map(), hooks = new Map(), notifications = [], widgets = new Map();
-		let choices = [], selections = 0, editorChanges = 0, editor, workingMessage;
+		const commands = new Map(), hooks = new Map(), notifications = [], widgets = new Map(), shapes = new Map();
+		let choices = [], selections = 0, shapeChanges = 0, activeShapeId, workingMessage;
 		const context = { hasUI: true, ui: {
-			theme: { fg: (_role, text) => text, getSymbol: () => undefined, getSpinnerFrames: () => ["."] },
+			theme: { fg: (_role, text) => text, bold: text => text, symbols: { symbol: () => "", spinnerFrames: ["."], activityFrames: ["."] } },
 			select: async (_title, options) => {
 				selections++;
 				const choice = choices.shift();
@@ -54,16 +54,27 @@ function runCommandScenario(scenario: string): void {
 				return option.label;
 			},
 			notify: (message, level) => notifications.push({ message, level }),
-			setEditorComponent: factory => { editorChanges++; editor?.dispose(); editor = factory?.({ requestRender() {} }, editorTheme); },
+			composer: { addKeyHandler: () => () => {}, setShape: id => { shapeChanges++; activeShapeId = id; } },
+			getEditorText: () => "",
 			setWidget: (key, factory) => { if (factory) widgets.set(key, factory); else widgets.delete(key); },
 			setWorkingMessage: message => { workingMessage = message; },
 		} };
-		const editorTheme = {
-			borderColor: text => text,
-			selectList: { selectedPrefix: text => text, selectedText: text => text, description: text => text, scrollInfo: text => text, noMatch: text => text },
-			symbols: { boxRound: border.borderStyles.round, inputCursor: " ", cursor: ">" },
-		};
-		border.default({ setLabel() {}, on: (name, handler) => hooks.set(name, handler), events: { on() {} }, registerCommand: (name, command) => commands.set(name, command) });
+		function renderComposer(width, text) {
+			const shape = shapes.get(activeShapeId);
+			assert.ok(shape, 'No active prompt border shape: ' + activeShapeId);
+			const chrome = { width, paddingX: shape.paddingX, theme: context.ui.theme, border: value => value, accent: value => value, surface: value => value, box: border.borderStyles.round };
+			const contentWidth = width - 2 * shape.sideWidth(shape.paddingX);
+			const rows = [];
+			const top = shape.top?.(chrome);
+			if (top !== undefined) rows.push(top);
+			const rendered = shape.row({ ...chrome, text, pad: " ".repeat(Math.max(0, contentWidth - text.length)), gutter: "", first: true, last: true, overflow: 0 });
+			rows.push(...(Array.isArray(rendered) ? rendered : rendered.rows));
+			const bottom = shape.bottom?.(chrome);
+			if (bottom !== undefined) rows.push(bottom);
+			for (const row of rows) assert.equal([...row].length, width, row);
+			return rows;
+		}
+		border.default({ setLabel() {}, on: (name, handler) => hooks.set(name, handler), events: { on() {} }, registerCommand: (name, command) => commands.set(name, command), registerComposerShape: shape => shapes.set(shape.id, shape) });
 		const command = commands.get("prompt-border");
 		assert.ok(command);
 		assert.equal(commands.has("context-rail"), false);
@@ -90,7 +101,7 @@ test("canceling root and nested prompt border choices leaves legacy config and e
 			const previousSelections = selections;
 			await command.handler(args, context);
 			assert.ok(selections > previousSelections, 'No menu for ' + args);
-			assert.equal(editorChanges, 0);
+			assert.equal(shapeChanges, 0);
 			assert.equal(widgets.size, 0);
 			assert.equal(workingMessage, undefined);
 			assert.equal(fs.existsSync(border.CONFIG_PATH), false);
@@ -108,32 +119,27 @@ test("menu style and layout choices retain their counterpart in rendered editor 
 		await hooks.get("session_start")({}, context);
 		choices = ["Choose border style", "Choose uniform borders", "heavy-dashed"];
 		await command.handler("", context);
-		editor.setText("draft");
-		let rows = editor.render(20).map(row => row.replace(/\\x1b\\[[0-9;:]*m/gu, ""));
+		let rows = renderComposer(20, "draft");
 		assert.ok(rows.some(row => row.startsWith("╏") && row.endsWith("╏")), rows);
 		assert.equal(rows.some(row => row.includes("╍")), false, 'Style choice must retain sides layout');
 		choices = ["bottom"];
 		await command.handler("layout", context);
-		editor.setText("draft");
-		rows = editor.render(20).map(row => row.replace(/\\x1b\\[[0-9;:]*m/gu, ""));
+		rows = renderComposer(20, "draft");
 		assert.equal(rows.at(-1), "┗" + "╍".repeat(18) + "┛");
 		assert.equal(rows.some(row => row.startsWith("┏")), false, 'Layout choice must retain heavy-dashed style without top');
 		choices = ["Choose mixed and line borders", "double-side"];
 		await command.handler("style", context);
-		editor.setText("draft");
-		rows = editor.render(20).map(row => row.replace(/\\x1b\\[[0-9;:]*m/gu, ""));
+		rows = renderComposer(20, "draft");
 		assert.equal(rows.at(-1), "╙" + "─".repeat(18) + "╜");
 		assert.equal(rows.some(row => row.startsWith("╓")), false, 'Mixed style must retain bottom layout');
 		await command.handler("double-side top-bottom", context);
-		editor.setText("draft");
-		rows = editor.render(20).map(row => row.replace(/\\x1b\\[[0-9;:]*m/gu, ""));
+		rows = renderComposer(20, "draft");
 		assert.ok(rows[0].startsWith("╓") && rows[0].endsWith("╖"), rows);
 		assert.equal(rows.at(-1), "╙" + "─".repeat(18) + "╜");
 		assert.equal(rows.some(row => row.startsWith("║") && row.endsWith("║")), false);
 		assert.equal(fs.readFileSync(border.CONFIG_PATH, "utf8"), configBytes);
 		await hooks.get("session_switch")({}, context);
-		editor.setText("draft");
-		rows = editor.render(20).map(row => row.replace(/\\x1b\\[[0-9;:]*m/gu, ""));
+		rows = renderComposer(20, "draft");
 		assert.ok(rows.some(row => row.startsWith("│") && row.endsWith("│")), rows);
 		assert.equal(rows.some(row => row.includes("╍") || row.includes("║") || row.includes("─")), false);
 	`);
@@ -154,7 +160,7 @@ test("nested glyph choices enable and remove actual working debug output", () =>
 		await command.handler("glyphs debug", context);
 		assert.equal(workingMessage, undefined);
 		assert.equal(widgets.has("prompt-loading-glyphs-debug"), false);
-		assert.equal(editorChanges, 0);
+		assert.equal(shapeChanges, 0);
 		assert.equal(fs.readFileSync(border.CONFIG_PATH, "utf8"), configBytes);
 		assert.equal(fs.readFileSync(border.DEFAULT_STATUS_SPINNER_GLYPH_TEXT_PATH, "utf8"), glyphBytes);
 	`);
@@ -172,7 +178,7 @@ test("noninteractive root and prefixes explain explicit operations without readi
 			assert.ok(notifications.length > before);
 			assert.ok(notifications.at(-1).message.includes("/prompt-border"));
 			assert.equal(selections, 0);
-			assert.equal(editorChanges, 0);
+			assert.equal(shapeChanges, 0);
 			assert.equal(fs.existsSync(border.CONFIG_PATH), false);
 			assert.equal(fs.readFileSync(border.LEGACY_CONFIG_PATH, "utf8"), legacyBytes);
 		}

@@ -2,8 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import type { Component } from "@oh-my-pi/pi-tui";
+import type { ExtensionAPI, ExtensionContext, ExtensionRows } from "@oh-my-pi/pi-coding-agent";
 import type { SharedDisplayEvents } from "@codesook/omp-shared-display/client";
 import beadsExtension from "./index";
 
@@ -112,7 +111,7 @@ function fixture(rows = 20) {
 
 	const footer: (string | undefined)[] = [];
 	const notifications: { text: string; level: string }[] = [];
-	let overlay: Component | undefined;
+	let overlay: ExtensionRows | undefined;
 	let selection: string | undefined;
 	const session = {
 		cwd: project,
@@ -121,9 +120,9 @@ function fixture(rows = 20) {
 			select: async () => selection,
 			setStatus: (_key: string, text?: string) => { footer.push(text); },
 			notify: (text: string, level: string) => { notifications.push({ text, level }); },
-			custom: (factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => Component) => {
+			custom: (factory: (ui: unknown, theme: unknown, keys: unknown, done: () => void) => ExtensionRows) => {
 				const { promise, resolve } = Promise.withResolvers<void>();
-				overlay = factory({ requestRender() {}, terminal: { rows } }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}, resolve);
+				overlay = factory({ requestRender() {}, size: () => ({ rows, columns: 200 }) }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}, resolve);
 				return promise;
 			},
 		},

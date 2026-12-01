@@ -1,6 +1,6 @@
 {
   "name": "@codesook/omp-plugin-settings",
-  "version": "1.5.0",
+  "version": "2.0.0",
   "type": "module",
   "description": "Unified Codesook OMP plugin settings for oh-my-pi",
   "license": "MIT",
@@ -18,16 +18,16 @@
     ".": "./index.ts"
   },
   "dependencies": {
-    "@codesook/omp-caveman": "^1.0.0",
-    "@codesook/omp-headroom": "^2.0.0",
-    "@codesook/omp-ponytail": "^2.0.0",
-    "@codesook/omp-prompt-border-style": "^2.0.0",
-    "@codesook/omp-rtk": "^1.0.0",
-    "@codesook/omp-shared-display": "^1.6.0"
+    "@codesook/omp-caveman": "^2.0.0",
+    "@codesook/omp-headroom": "^3.0.0",
+    "@codesook/omp-ponytail": "^3.0.0",
+    "@codesook/omp-prompt-border-style": "^3.0.0",
+    "@codesook/omp-rtk": "^2.0.0",
+    "@codesook/omp-shared-display": "^2.0.0"
   },
   "peerDependencies": {
-    "@oh-my-pi/pi-coding-agent": ">=18.3.1",
-    "@oh-my-pi/pi-tui": ">=18.3.1"
+    "@oh-my-pi/pi-coding-agent": ">=19.4.0",
+    "@oh-my-pi/pi-tui": ">=19.4.0"
   },
   "devDependencies": {
     "@codesook/omp-caveman": "workspace:*",
@@ -36,8 +36,8 @@
     "@codesook/omp-prompt-border-style": "workspace:*",
     "@codesook/omp-rtk": "workspace:*",
     "@codesook/omp-shared-display": "workspace:*",
-    "@oh-my-pi/pi-coding-agent": "18.3.1",
-    "@oh-my-pi/pi-tui": "18.3.1",
+    "@oh-my-pi/pi-coding-agent": "19.4.0",
+    "@oh-my-pi/pi-tui": "19.4.0",
     "bun-types": "latest",
     "typescript": "latest"
   },

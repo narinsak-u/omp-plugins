@@ -53,7 +53,7 @@ flowchart LR
 | `pstack` | Tool calls and subagent spawns | Guards on both, `/poteto`, `/pstack`, a Status Segment |
 | `skill-stats` | Tool calls | Skill Uses recorded, `/skill-stats` |
 | `shared-display` | Shared Display widget | One status line that composes every Status Segment |
-| `prompt-border-style` | Prompt box | Border styles, the Context Rail, the attachment band |
+| `prompt-border-style` | Prompt box | Border styles, the Context Rail |
 | `codesook-omp-plugin` | Slash commands | `/omp-plugins` |
 | `theme-catppuccin` | Themes in `/settings` | Latte, Frappé, Macchiato and Mocha |
 
@@ -127,7 +127,7 @@ Pipes, multiline commands, heredocs, `cat`-like readers, `git diff` and long-liv
 
 ### Context Rail
 
-`prompt-border-style` replaces the prompt editor with a styled border and adds the Context Rail, a row that shows context usage. A Placement puts the rail `inside`, `above` or `below` the prompt box.
+`prompt-border-style` registers border shapes for the prompt and adds the Context Rail, a row that shows context usage. A Placement puts the rail `inside`, `above` or `below` the prompt box.
 
 ![The OMP prompt box with a styled border; the Context Rail sits inside, above or below this box depending on its Placement](packages/prompt-border-style/assets/preview.png)
 
@@ -238,7 +238,7 @@ The pre-filled answers are Beads as the tracker (seeded from the template shippe
 | --- | --- | --- | --- |
 | Settings | `/omp-plugins` dialog that edits every plugin's settings in `~/.config/codesook-omp/config.json` | always on | — |
 | `headroom` | Compresses large tool results before provider requests without breaking the provider prompt cache; shows Headroom Savings | on | A running Headroom proxy |
-| `prompt-border-style` | Prompt editor border styles, the Context Rail (context usage beside the prompt), the attachment band and spinner glyphs | on | — |
+| `prompt-border-style` | Prompt editor border styles, the Context Rail (context usage beside the prompt), and spinner glyphs | on | — |
 | `shared-display` | One animated status line that the other features publish their Status Segments into | off | — |
 | `caveman` | Caveman Instruction Mode: terse answers in `caveman`, `ultracave` or `megacave` level | off | — |
 | `ponytail` | Ponytail Instruction Mode: a "lazy senior developer" who writes the smallest complete change | off | — |
@@ -268,7 +268,7 @@ Prefer a guided install? Ask your OMP agent to follow [`docs/agents/setup.md`](d
 
 ## Requirements
 
-- OMP 18.3.1 or newer; pstack needs 18.11.1 or newer.
+- OMP 19.4.0 or newer; pstack needs 18.11.1 or newer.
 - Bun 1.4.0 or newer.
 
 ```sh
@@ -530,7 +530,7 @@ See [Beads package documentation](packages/beads/README.md) for independent inst
 - Headroom remains a compression producer and continues working without Shared Display; proxy lifecycle is external, while health checks may run at session start or live config change and never start the proxy.
 - Caveman injects the pinned skill, recovers session Mode Levels from branch entries, and publishes custom/native status independently.
 - Ponytail injects its pinned skill, recovers session Mode Levels from branch entries, and publishes custom/native status independently.
-- Prompt Border owns the prompt editor, Context Rail, attachment band, and spinner overrides; it does not publish Shared Display sources.
+- Prompt Border owns the prompt borders, Context Rail, and spinner overrides; it does not publish Shared Display sources.
 - Root settings detects OMP feature presence through `omp plugin list --json`; it never unloads or loads plugins.
 - CodeGraph owns native project-data inspection, permitted runtime guidance, read-only status, and exclusive Shared Display/footer routing.
 - Beads owns explicit consent-based initialization, native workspace/database inspection, on-demand runtime guidance, read-only status, and exclusive Shared Display/footer routing.

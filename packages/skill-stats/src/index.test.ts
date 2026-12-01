@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -69,7 +69,7 @@ function fixture() {
 		resolveProject: async () => projectRoot,
 	});
 
-	const tui = { requestRender: () => {}, terminal: { rows: 24, write: (data: string) => void terminalWrites.push(data) } };
+	const tui = { requestRender: () => {}, size: () => ({ columns: 80, rows: 24 }) };
 	const makeContext = (options: { sub?: boolean; ui?: boolean; session?: string; legacyHost?: boolean } = {}) =>
 		({
 			hasUI: options.ui ?? false,
@@ -375,6 +375,10 @@ describe("/skill-stats report", () => {
 		overlay.handleInput("\x1b[6~");
 		expect(render()[0]).not.toBe(first[0]);
 
+		const stdout = spyOn(process.stdout, "write").mockImplementation((data: string | Uint8Array) => {
+			f.terminalWrites.push(String(data));
+			return true;
+		});
 		overlay.handleInput("c");
 		await settle(() => render().at(-1) === "Copied with pbcopy.");
 		const copied = f.execCalls.at(-1)!;
@@ -383,6 +387,7 @@ describe("/skill-stats report", () => {
 
 		f.pbcopyExit = 1;
 		overlay.handleInput("c");
+		stdout.mockRestore();
 		await settle(() => render().at(-1)?.startsWith("Sent to the terminal clipboard") === true);
 		overlay.handleInput("\x1b");
 		await closed;

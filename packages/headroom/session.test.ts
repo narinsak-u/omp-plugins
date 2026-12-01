@@ -118,8 +118,8 @@ async function createHarness(options: { healthDelayMs?: number; timeoutMs?: numb
 			},
 			custom: undefined,
 			setStatus() {},
-			setWidget(_key: string, factory: ((tui: { requestComponentRender(): void }) => { render(width: number): readonly string[] }) | undefined) {
-				widget = factory?.({ requestComponentRender() {} });
+			setWidget(_key: string, factory: ((ui: { requestRender(): void }) => { render(width: number): readonly string[] }) | undefined) {
+				widget = factory?.({ requestRender() {} });
 			},
 		},
 		model: undefined,

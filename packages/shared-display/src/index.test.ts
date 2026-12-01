@@ -66,8 +66,8 @@ function makeHostHarness(
 	const context = {
 		hasUI,
 		ui: {
-			setWidget(_key: string, factory: ((tui: { requestComponentRender(): void }) => typeof widget) | undefined) {
-				widget = factory?.({ requestComponentRender() {} });
+			setWidget(_key: string, factory: ((tui: { requestRender(): void }) => typeof widget) | undefined) {
+				widget = factory?.({ requestRender() {} });
 			},
 			setStatus(_key: string, _text: string | undefined) {},
 			notify() {},
@@ -662,7 +662,7 @@ describe("Shared Display configuration", () => {
 				ui: {
 					setWidget(key, content, options) {
 						widgets.push({ key, content, options });
-						widget = content?.({ requestComponentRender() {} });
+						widget = content?.({ requestRender() {} });
 					},
 					setStatus() {}, notify() {}
 				},

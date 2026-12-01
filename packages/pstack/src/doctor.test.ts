@@ -42,6 +42,7 @@ interface World {
 	/** Skill name to the path OMP resolves it from; defaults to pstack's own copy. */
 	skillPaths?: Record<string, string>;
 	isolation?: boolean;
+	recursionDepth?: number;
 	loaded?: string[];
 	hasHost?: boolean;
 	/** Roles that are set in config but that the registry cannot serve. */
@@ -102,6 +103,7 @@ function createWorld(world: World = {}) {
 		modelRoles: () => roles,
 		fallbackChains: () => ({}),
 		taskIsolation: () => world.isolation ?? true,
+		taskRecursionDepth: () => world.recursionDepth ?? 2,
 	};
 	pstackExtension(pi as never, {
 		homeDirectory: tempDirectory(),
@@ -170,6 +172,13 @@ describe("/pstack doctor", () => {
 		expect((await createWorld({ isolation: false }).doctor()).level).toBe("warning");
 	});
 
+	it("warns when task recursion depth is below 2 and passes at 2 or unlimited", async () => {
+		const warned = await createWorld({ recursionDepth: 1 }).doctor();
+		expect(warned.level).toBe("warning");
+		expect(warned.message).toContain("task.maxRecursionDepth is 1");
+		expect((await createWorld({ recursionDepth: -1 }).doctor()).level).toBe("info");
+	});
+
 	it("flags a missing Display Host as a warning, and clears it when a host appears", async () => {
 		const world = createWorld({ hasHost: false });
 		expect((await world.doctor()).level).toBe("warning");
@@ -194,7 +203,7 @@ describe("diagnose", () => {
 		const skills = skillsFixture();
 		return {
 			models: { resolve: () => undefined, family: () => "x" } as never,
-			settings: { modelRoles: () => ({}), taskIsolation: () => true },
+			settings: { modelRoles: () => ({}), taskIsolation: () => true, taskRecursionDepth: () => 2 },
 			behavior: { ...DEFAULT_PSTACK_BEHAVIOR },
 			commands: [] as never[],
 			skillsRoot: skills,
@@ -214,7 +223,7 @@ describe("diagnose", () => {
 	});
 
 	it("flags an unset-to-served mismatch per role", () => {
-		const input = { ...base(), settings: { modelRoles: () => ({ "pstack-judge": OPUS }), taskIsolation: () => true } };
+		const input = { ...base(), settings: { modelRoles: () => ({ "pstack-judge": OPUS }), taskIsolation: () => true, taskRecursionDepth: () => 2 } };
 		const findings = diagnose(input).filter(finding => finding.check === "roles" && finding.severity === "error");
 		expect(findings.map(finding => finding.message).join("\n")).toContain("pstack-judge");
 	});

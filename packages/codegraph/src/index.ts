@@ -1,7 +1,8 @@
 import { lstatSync } from "node:fs";
 import * as path from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { matchesKey, truncateToWidth, type Component } from "@oh-my-pi/pi-tui";
+import type { ExtensionAPI, ExtensionContext, ExtensionRows } from "@oh-my-pi/pi-coding-agent";
+import { truncate } from "@oh-my-pi/pi-tui/text/width";
+import { keyOf } from "@codesook/omp-shared-display/tui";
 import { connectSharedDisplay, type SharedDisplayPublisher } from "@codesook/omp-shared-display/client";
 import { CODESOOK_OMP_CONFIG_CHANGED, isRecord, readCodesookOmpConfig } from "@codesook/omp-shared-display/config-store";
 import { readIntegrationSettings, resolveIntegrationProject, setProjectIntegrationPolicy, type IntegrationPolicy, type IntegrationVisibility } from "@codesook/omp-shared-display/project-integrations";
@@ -134,20 +135,20 @@ export default function codegraphExtension(pi: ExtensionAPI, options: CodeGraphO
 			if (current) ctx.ui.notify(formatCodeGraphStatus(current), "info");
 			return;
 		}
-		await ctx.ui.custom<void>((tui, theme, _keys, done) => {
+		await ctx.ui.custom<void>((ui, theme, _keys, done) => {
 			let text = "Loading…";
 			let closed = false;
 			void refresh(ctx).then(current => {
 				if (closed) return;
 				text = current ? formatCodeGraphStatus(current) : "Status changed during inspection; run /codegraph status again.";
-				tui.requestRender();
+				ui.requestRender();
 			});
-			const component: Component = {
-				render: width => [theme.fg("accent", theme.bold("CodeGraph Status")), ...text.split("\n").map(line => truncateToWidth(line, width)), "", theme.fg("dim", "Enter/Esc close")],
+			const component: ExtensionRows = {
+				render: width => [theme.fg("accent", theme.bold("CodeGraph Status")), ...text.split("\n").map(line => truncate(line, width)), "", theme.fg("dim", "Enter/Esc close")],
 				handleInput: data => {
-					if (matchesKey(data, "enter") || matchesKey(data, "escape")) { closed = true; done(undefined); }
+					const key = keyOf(data);
+					if (key === "enter" || key === "escape") { closed = true; done(undefined); }
 				},
-				invalidate() {},
 			};
 			return component;
 		}, { overlay: true });

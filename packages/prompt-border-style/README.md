@@ -2,12 +2,12 @@
 
 Prompt editor border and Context Rail extension for [oh-my-pi](https://github.com/can1357/oh-my-pi).
 
-It owns the prompt editor replacement, border styles, Context Rail, prompt attachment band, and optional spinner glyph overrides. It does not own the Shared Display widget.
+It registers composer border shapes (one per layout), shown as "Prompt Border (<layout>)" in OMP's Composer Shape picker, and selects the shape for the configured layout. It also provides the Context Rail and optional spinner glyph overrides. It does not own the Shared Display widget.
 
 ## Requirements and install
 
-- OMP 18.1.16 or newer;
-- `@oh-my-pi/pi-coding-agent` and `@oh-my-pi/pi-tui` `>=18.1.16`.
+- OMP 19.4.0 or newer;
+- `@oh-my-pi/pi-coding-agent` and `@oh-my-pi/pi-tui` `>=19.4.0`.
 
 ```sh
 omp plugin install 'github:seenark/omp-plugins[prompt-border-style]'
@@ -103,9 +103,9 @@ Root `/omp-plugins` edits persisted Context Rail settings. `/prompt-border rail 
 
 ## Lifecycle and ownership
 
-Session start, switch, and branch reload the destination and rebuild the editor/rail owner. Session shutdown clears the editor, attachment band, Context Rail, spinner overrides, and session-only overrides. Context Rail frame timers are disposed with the runtime.
+Session start, switch, and branch reload the destination and rebuild the composer-shape/rail owner. Session shutdown clears the composer shape, Context Rail, spinner overrides, and session-only overrides. Context Rail frame timers are disposed with the runtime.
 
-Prompt Border owns its editor and rail surfaces. `@codesook/omp-shared-display` owns the separate `codesook-shared-display` widget and clock; this package neither mounts that widget nor publishes a Shared Display source.
+Prompt Border owns its composer shapes and rail surfaces. `@codesook/omp-shared-display` owns the separate `codesook-shared-display` widget and clock; this package neither mounts that widget nor publishes a Shared Display source.
 
 ## Development
 

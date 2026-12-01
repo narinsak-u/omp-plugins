@@ -13,7 +13,7 @@ import { POTETO_SKILL } from "./activation.ts";
 export type Severity = "ok" | "warning" | "error";
 
 export interface Finding {
-	check: "roles" | "panel" | "skills" | "instruction-modes" | "display-host" | "task-isolation";
+	check: "roles" | "panel" | "skills" | "instruction-modes" | "display-host" | "task-isolation" | "task-recursion";
 	severity: Severity;
 	message: string;
 }
@@ -22,7 +22,7 @@ type SlashCommand = ReturnType<ExtensionAPI["getCommands"]>[number];
 
 export interface DoctorInput {
 	models: Pick<ExtensionContext["models"], "resolve" | "family">;
-	settings: Pick<SetupSettings, "modelRoles" | "taskIsolation">;
+	settings: Pick<SetupSettings, "modelRoles" | "taskIsolation" | "taskRecursionDepth">;
 	behavior: PstackBehavior;
 	commands: readonly SlashCommand[];
 	/** The package's `skills/` directory: skills found under it are pstack's own. */
@@ -124,7 +124,11 @@ export function diagnose(input: DoctorInput): Finding[] {
 	const isolation: Finding = input.settings.taskIsolation()
 		? { check: "task-isolation", severity: "ok", message: "task.isolation.enabled is on." }
 		: { check: "task-isolation", severity: "warning", message: "task.isolation.enabled is off. Panel builders and arena or swarm writers need it; /pstack setup offers to turn it on." };
-	return [...checkRoles(input), ...checkPanelRules(input.models), ...checkSkills(input), ...checkInstructionModes(input), display, isolation];
+	const depth = input.settings.taskRecursionDepth();
+	const recursion: Finding = depth === -1 || depth >= 2
+		? { check: "task-recursion", severity: "ok", message: `task.maxRecursionDepth is ${depth === -1 ? "unlimited" : depth}.` }
+		: { check: "task-recursion", severity: "warning", message: `task.maxRecursionDepth is ${depth}, so pstack lanes cannot start their own subagents (autopilot PR owners, show-me-your-work reviews). /pstack setup offers to raise it to 2.` };
+	return [...checkRoles(input), ...checkPanelRules(input.models), ...checkSkills(input), ...checkInstructionModes(input), display, isolation, recursion];
 }
 
 export function doctorLevel(findings: readonly Finding[]): "info" | "warning" | "error" {
