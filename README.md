@@ -4,6 +4,8 @@
 
 # omp-plugins
 
+> **Supported OMP version:** tested against [oh-my-pi](https://github.com/can1357/oh-my-pi) **19.4.0** (minimum 19.4.0; pstack needs 18.11.1 or newer).
+
 Plugins for [oh-my-pi (OMP)](https://github.com/can1357/oh-my-pi), the terminal coding agent. They cut token spend, show what the agent is doing, and add engineering workflows:
 
 - **Spend fewer tokens.** Large tool results go through a [Headroom](https://github.com/headroomlabs-ai/headroom) proxy and shell output goes through [rtk](https://github.com/rtk-ai/rtk) before the model reads them. Both show how many tokens they saved.
