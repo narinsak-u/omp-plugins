@@ -12,7 +12,7 @@ let studio: ReturnType<typeof createGlyphStudio>;
 
 function open(targets: GlyphTarget[]): void {
 	studio = createGlyphStudio({
-		tui: { requestRender() {} },
+		ui: { requestRender() {}, size: () => ({ rows: 24, columns: 120 }) },
 		theme: { fg: (_c, s) => s, bold: s => s },
 		targets,
 		onSaved: () => undefined,

@@ -1,6 +1,6 @@
 {
   "name": "omp-plugins",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "private": true,
   "description": "Monorepo for standalone oh-my-pi plugins installable from GitHub or publishable as separate packages.",
   "workspaces": [
@@ -21,9 +21,9 @@
     "readme:images": "bun run scripts/readme-images.ts"
   },
   "peerDependencies": {
-    "@oh-my-pi/pi-ai": ">=18.2.8",
-    "@oh-my-pi/pi-coding-agent": ">=18.3.1",
-    "@oh-my-pi/pi-tui": ">=18.3.1"
+    "@oh-my-pi/pi-ai": ">=19.4.0",
+    "@oh-my-pi/pi-coding-agent": ">=19.4.0",
+    "@oh-my-pi/pi-tui": ">=19.4.0"
   },
   "engines": {
     "bun": ">=1.4.0"

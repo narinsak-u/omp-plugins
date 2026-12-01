@@ -21,14 +21,13 @@ import {
 	updateCodesookOmpSection,
 } from "./config-store.ts";
 
+import { Input, SettingsList, settingsListTheme, type SettingItem } from "./widgets.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { getSettingsListTheme } from "@oh-my-pi/pi-coding-agent";
-import { Input, SettingsList, type Component, type SettingItem } from "@oh-my-pi/pi-tui";
-import { truncateToWidth, visibleWidth } from "@oh-my-pi/pi-tui";
+import type { ExtensionAPI, ExtensionRows, ExtensionTheme } from "@oh-my-pi/pi-coding-agent";
+import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import {
 	CHANNEL,
 	copyFrameSequence,
@@ -380,7 +379,7 @@ export function selectFrame(
 
 function fitDisplayRow(row: string, width: number): string {
 	if (width <= 0) return "";
-	const clipped = truncateToWidth(row, width, "", false);
+	const clipped = truncate(row, width, "", false);
 	return `${" ".repeat(Math.max(0, width - visibleWidth(clipped)))}${clipped}`;
 }
 
@@ -449,7 +448,7 @@ type WidgetComponent = {
 	dispose?(): void;
 	invalidate?(): void;
 };
-type WidgetTui = { requestComponentRender(component: WidgetComponent): void };
+type WidgetTui = { requestRender(): void };
 type HostContext = {
 	hasUI: boolean;
 	ui: {
@@ -463,10 +462,10 @@ type HostContext = {
 		custom?: <T>(
 			factory: (
 				tui: unknown,
-				theme: unknown,
+				theme: ExtensionTheme,
 				keybindings: unknown,
 				done: (result: T) => void,
-			) => Component | Promise<Component>,
+			) => ExtensionRows | Promise<ExtensionRows>,
 			options?: unknown,
 		) => Promise<T>;
 	};
@@ -594,7 +593,7 @@ function ensureAnimationTimer(runtime: HostRuntime): void {
 				syncWidget(runtime);
 				return;
 			}
-			tui.requestComponentRender(component);
+			tui.requestRender();
 		},
 		Math.max(1, Math.round(1000 / fps)),
 	);
@@ -603,7 +602,7 @@ function ensureAnimationTimer(runtime: HostRuntime): void {
 
 function requestRender(runtime: HostRuntime): void {
 	if (runtime.component !== undefined && runtime.tui !== undefined) {
-		runtime.tui.requestComponentRender(runtime.component);
+		runtime.tui.requestRender();
 	}
 }
 
@@ -781,7 +780,7 @@ function parseOrderInput(value: string): DisplaySource[] {
 function inputSubmenu(
 	currentValue: string,
 	done: (value?: string) => void,
-): Component {
+): ExtensionRows {
 	const input = new Input();
 	input.prompt = "> ";
 	input.setValue(currentValue);
@@ -943,11 +942,11 @@ export async function openSharedDisplayConfigDialog(runtime: HostRuntime, contex
 	}
 	let draft = cloneSharedDisplayConfig(loadSharedDisplayConfig(runtime.configPath));
 	let error: string | undefined;
-	await context.ui.custom<void>((_tui, _theme, _keybindings, done) => {
+	await context.ui.custom<void>((_tui, theme, _keybindings, done) => {
 		let list: SettingsList;
 		const finish = (): void => done(undefined);
 		const refresh = (): void => list.setItems(sharedDisplaySettingsItems(draft));
-		const component: Component = {
+		const component: ExtensionRows = {
 			render(width: number): readonly string[] {
 				const rows = [...list.render(width)];
 				if (error !== undefined) rows.push(`Error: ${error}`);
@@ -992,14 +991,14 @@ export async function openSharedDisplayConfigDialog(runtime: HostRuntime, contex
 				}
 				list.handleInput(data);
 			},
-			invalidate(): void {
-				list.invalidate();
+			dispose(): void {
+				list.dispose();
 			},
 		};
 		list = new SettingsList(
 			sharedDisplaySettingsItems(draft),
 			Math.min(18, sharedDisplaySettingsItems(draft).length),
-			getSettingsListTheme(),
+			settingsListTheme(theme),
 			(id, value) => {
 				updateSharedDisplayDraft(draft, id, value);
 				refresh();

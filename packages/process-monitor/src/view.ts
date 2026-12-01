@@ -1,4 +1,6 @@
-import { matchesKey, truncateToWidth, visibleWidth, type Component } from "@oh-my-pi/pi-tui";
+import type { ExtensionRows } from "@oh-my-pi/pi-coding-agent";
+import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+import { keyOf } from "@codesook/omp-shared-display/tui";
 import { isKillable, isStopCandidate, standingOf, stopCandidatePortCount, type Origin, type ProcessGroup, type SessionInfo, type Snapshot, type Standing, type TrackedProcess } from "./snapshot.ts";
 
 /** Only names in OMP's theme colour set: `Theme.fg` throws on anything else. */
@@ -74,7 +76,7 @@ type Table = {
 	row(process: TrackedProcess, paint: Painter, prefix?: string): string;
 };
 
-const widest = (header: string, cells: readonly string[]): number => Math.max(visibleWidth(header), ...cells.map(visibleWidth));
+const widest = (header: string, cells: readonly string[]): number => Math.max(visibleWidth(header), ...cells.map(text => visibleWidth(text)));
 
 const cell = (plain: string, width: number, style: (text: string) => string): string => style(plain) + " ".repeat(Math.max(0, width - visibleWidth(plain)));
 
@@ -125,10 +127,10 @@ function layoutTable(processes: readonly TrackedProcess[], sessions: ReadonlyMap
 			const parts = [
 				String(process.pid).padStart(pidW),
 				cell(portsOf(row), portsW, text => (process.ports.length > 0 ? colour("syntaxNumber", text) : text)),
-				cell(truncateToWidth(process.name, nameW), nameW, text => paint.bold(text)),
-				...(commandW > 0 ? [cell(truncateToWidth(row.command, commandW), commandW, text => colour("dim", text))] : []),
+				cell(truncate(process.name, nameW), nameW, text => paint.bold(text)),
+				...(commandW > 0 ? [cell(truncate(row.command, commandW), commandW, text => colour("dim", text))] : []),
 				cell(row.age, ageW, text => text),
-				...(sessionShown ? [cell(row.titled ? truncateToWidth(row.session, sessionW) : row.session, sessionW, text => text)] : []),
+				...(sessionShown ? [cell(row.titled ? truncate(row.session, sessionW) : row.session, sessionW, text => text)] : []),
 				badgeColor ? colour(badgeColor, badge) : badge,
 			];
 			const line = `${prefix}${parts.join(GAP)}`.trimEnd();
@@ -220,9 +222,9 @@ export function procsOverlay(
 	currentSession: string | undefined,
 	state: ViewState,
 	done: (choice: ProcsChoice) => void,
-	tui: { requestRender(): void; terminal: { rows: number } },
+	ui: { requestRender(): void; size(): { readonly rows: number } },
 	theme: Painter,
-): Component {
+): ExtensionRows {
 	let top = 0;
 	state.cursor ??= itemsOf(snapshot, state).find(item => item.row)?.key;
 	const selected = (): number => Math.max(0, itemsOf(snapshot, state).findIndex(item => item.key === state.cursor));
@@ -231,7 +233,7 @@ export function procsOverlay(
 			const items = itemsOf(snapshot, state);
 			// Title, summary and a blank line, the table header, the notes, the notice, then a blank line and the key hint.
 			const chrome = 3 + (snapshot.processes.length > 0 ? 1 : 0) + snapshot.notes.length + (state.notice ? 1 : 0) + 2;
-			const room = (paneHeight: number): number => Math.max(1, tui.terminal.rows - chrome - paneHeight);
+			const room = (paneHeight: number): number => Math.max(1, ui.size().rows - chrome - paneHeight);
 			const pane = items.length > 0 && room(DETAIL_HEIGHT) >= MIN_BODY_HEIGHT ? DETAIL_HEIGHT : 0;
 			// The scroll line takes one row of the room when the items do not all fit.
 			const height = items.length > room(pane) ? Math.max(1, room(pane) - 1) : room(pane);
@@ -240,7 +242,7 @@ export function procsOverlay(
 			if (cursor < top) top = cursor;
 			if (cursor >= top + height) top = cursor - height + 1;
 			// Clipping goes by the plain width: a painted line counts its escape codes only in a test theme.
-			const fit = (painted: string, plainWidth: number): string => (plainWidth <= width ? painted : truncateToWidth(painted, width));
+			const fit = (painted: string, plainWidth: number): string => (plainWidth <= width ? painted : truncate(painted, width));
 			const say = (color: Color, text: string): string => fit(theme.fg(color, text), visibleWidth(text));
 			const indent = "    ";
 			const table = layoutTable(snapshot.processes, snapshot.sessions, currentSession, width - indent.length);
@@ -266,7 +268,7 @@ export function procsOverlay(
 					lines.push(say("dim", "─".repeat(width)));
 					const valueWidth = Math.max(0, width - 2 - DETAIL_LABEL_WIDTH);
 					const details = detailsOf(under, standingOf(under, currentSession), snapshot.sessions, Date.now());
-					for (const [label, value] of details) lines.push(`  ${theme.fg("dim", label.padEnd(DETAIL_LABEL_WIDTH))}${truncateToWidth(value, valueWidth)}`);
+					for (const [label, value] of details) lines.push(`  ${theme.fg("dim", label.padEnd(DETAIL_LABEL_WIDTH))}${truncate(value, valueWidth)}`);
 					for (let reserved = details.length; reserved < DETAIL_HEIGHT - 1; reserved++) lines.push("");
 				} else {
 					for (let reserved = 0; reserved < DETAIL_HEIGHT; reserved++) lines.push("");
@@ -280,20 +282,20 @@ export function procsOverlay(
 		handleInput(data: string): void {
 			const items = itemsOf(snapshot, state);
 			const item = items[selected()];
-			if (matchesKey(data, "enter") || matchesKey(data, "escape")) return done({ kind: "close" });
-			if (matchesKey(data, "up") || matchesKey(data, "down")) {
-				state.cursor = items[Math.min(items.length - 1, Math.max(0, selected() + (matchesKey(data, "up") ? -1 : 1)))]?.key;
+			const key = keyOf(data);
+			if (key === "enter" || key === "escape") return done({ kind: "close" });
+			if (key === "up" || key === "down") {
+				state.cursor = items[Math.min(items.length - 1, Math.max(0, selected() + (key === "up" ? -1 : 1)))]?.key;
 				state.notice = undefined;
-			} else if ((matchesKey(data, "space") || matchesKey(data, "tab")) && item && !item.row) {
+			} else if ((key === "space" || key === "tab") && item && !item.row) {
 				if (!state.expanded.delete(item.group.id)) state.expanded.add(item.group.id);
-			} else if ((matchesKey(data, "k") || matchesKey(data, "backspace")) && item?.row) {
+			} else if ((key === "k" || key === "backspace") && item?.row) {
 				if (isKillable(item.row)) return done({ kind: "kill", pid: item.row.pid });
 				state.notice = "Not started by OMP as far as can be proven: view-only.";
 			} else {
 				return;
 			}
-			tui.requestRender();
+			ui.requestRender();
 		},
-		invalidate() {},
 	};
 }

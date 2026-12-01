@@ -5,9 +5,9 @@ Third-party notices for @codesook/omp-pstack
 pstack (Upstream)
 ======================================================================
 
-Upstream: cursor/plugins, pstack component (pstack 0.15.46, author Lauren Tan)
-Pinned Revision: 7a583913eb1b8d1a0ee76753d1a2cf072e7b54f9
-URL: https://github.com/cursor/plugins/tree/7a583913eb1b8d1a0ee76753d1a2cf072e7b54f9/pstack
+Upstream: cursor/plugins, pstack component (pstack 0.15.50, author Lauren Tan)
+Pinned Revision: eb55343ae3a4756eb49fee9367d1e870992414b4
+URL: https://github.com/cursor/plugins/tree/eb55343ae3a4756eb49fee9367d1e870992414b4/pstack
 deslop: cursor-team-kit component of the same repository, at the same Pinned Revision.
 
 Vendored Content, adapted by src/sync (Adaptations are listed in README.md):

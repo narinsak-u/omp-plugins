@@ -10,7 +10,7 @@ omp plugin install /path/to/omp-plugins/packages/codegraph
 omp plugin install 'github:seenark/omp-plugins[codegraph]'
 ```
 
-Requires OMP 18.3.1 or newer and an installed `codegraph` CLI. Configure CodeGraph's MCP server in OMP yourself. A typical native `mcp.json` entry is:
+Requires OMP 19.4.0 or newer and an installed `codegraph` CLI. Configure CodeGraph's MCP server in OMP yourself. A typical native `mcp.json` entry is:
 
 ```json
 {

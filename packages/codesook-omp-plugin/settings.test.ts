@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import * as os from "node:os";
 import * as path from "node:path";
 import { draftFromRootConfig, loadSettingsDraft, openSettings, parsePluginList, persistDraftToRoot, persistSettingsDraft } from "./index";
-import type { Component } from "@oh-my-pi/pi-tui";
+import type { ExtensionRows } from "@oh-my-pi/pi-coding-agent";
 import { projectIntegrationConfigPath } from "@codesook/omp-shared-display/project-integrations";
 
 const directories: string[] = [];
@@ -116,9 +116,9 @@ test("dialog Cancel preserves disk/events; immediate Apply works; Reload discard
 		cwd: project,
 		hasUI: true,
 		ui: {
-			custom: async (builder: (tui: unknown, theme: unknown, keybindings: unknown, done: () => void) => Component) => {
+			custom: async (builder: (ui: unknown, theme: unknown, keybindings: unknown, done: () => void) => ExtensionRows) => {
 				let closed = false;
-				const component = builder({ requestRender() {} }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, () => { closed = true; });
+				const component = builder({ size: () => ({ rows: 24, columns: 80 }), requestRender() {} }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, () => { closed = true; });
 				const select = (label: string): void => {
 					for (let index = 0; index < 150; index++) {
 						if (component.render(140).join("\n").includes(`> ${label}`)) return;
@@ -313,9 +313,9 @@ test("Apply requires a visible confirmation in the settings overlay; Esc retains
 		cwd: project,
 		hasUI: true,
 		ui: {
-			custom: async (builder: (tui: unknown, theme: unknown, keybindings: unknown, done: () => void) => Component) => {
+			custom: async (builder: (ui: unknown, theme: unknown, keybindings: unknown, done: () => void) => ExtensionRows) => {
 				let closed = false;
-				const component = builder({ requestRender() {} }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, () => { closed = true; });
+				const component = builder({ size: () => ({ rows: 24, columns: 80 }), requestRender() {} }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, () => { closed = true; });
 				const select = (label: string, occurrence = 1): void => {
 					let found = 0;
 					for (let index = 0; index < 150; index++) {
@@ -429,8 +429,8 @@ async function openWithPstack(installed: boolean, drive: (page: { render(): stri
 		cwd: project,
 		hasUI: true,
 		ui: {
-			custom: async (builder: (tui: unknown, theme: unknown, keybindings: unknown, done: () => void) => Component) => {
-				const component = builder({ requestRender() {} }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, () => {});
+			custom: async (builder: (ui: unknown, theme: unknown, keybindings: unknown, done: () => void) => ExtensionRows) => {
+				const component = builder({ size: () => ({ rows: 24, columns: 80 }), requestRender() {} }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, () => {});
 				const goTo = (label: string): void => {
 					for (let index = 0; index < 150; index++) {
 						if (component.render(140).join("\n").includes(`> ${label}`)) return;

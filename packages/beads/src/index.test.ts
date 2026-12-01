@@ -4,8 +4,7 @@ import { execFileSync } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import type { Component } from "@oh-my-pi/pi-tui";
+import type { ExtensionAPI, ExtensionContext, ExtensionRows } from "@oh-my-pi/pi-coding-agent";
 import { CHANNEL, type SharedDisplayEvents } from "@codesook/omp-shared-display/client";
 import { CODESOOK_OMP_CONFIG_CHANGED } from "@codesook/omp-shared-display/config-store";
 import beadsExtension from "./index";
@@ -73,7 +72,7 @@ function fixture() {
 			return execute(command, args, options.cwd);
 		},
 	} as unknown as ExtensionAPI;
-	let overlay: Component | undefined;
+	let overlay: ExtensionRows | undefined;
 	let select = async (_title: string, _options: readonly string[]): Promise<string | undefined> => undefined;
 	const renderWaiters: (() => void)[] = [];
 	const context = {
@@ -86,8 +85,8 @@ function fixture() {
 				for (const waiter of statusWaiters) waiter(text);
 			},
 			notify: (text: string, level: string) => { notifications.push({ text, level }); },
-			custom: (factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => Component) => new Promise<void>(resolve => {
-				overlay = factory({ requestRender: () => { for (const waiter of renderWaiters.splice(0)) waiter(); } }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}, resolve);
+			custom: (factory: (ui: unknown, theme: unknown, keys: unknown, done: () => void) => ExtensionRows) => new Promise<void>(resolve => {
+				overlay = factory({ requestRender: () => { for (const waiter of renderWaiters.splice(0)) waiter(); }, size: () => ({ rows: 24, columns: 200 }) }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}, resolve);
 			}),
 		},
 	} as unknown as ExtensionContext;
@@ -335,7 +334,7 @@ test("missing Git keeps global visibility while refusing guessed project policy 
 				notify(text, level) { notifications.push({ text, level }); },
 				custom(factory) {
 					const completion = Promise.withResolvers();
-					component = factory({ requestRender() { rendered(); } }, { fg(_color, text) { return text; }, bold(text) { return text; } }, {}, completion.resolve);
+					component = factory({ requestRender() { rendered(); }, size() { return { rows: 24, columns: 200 }; } }, { fg(_color, text) { return text; }, bold(text) { return text; } }, {}, completion.resolve);
 					return completion.promise;
 				},
 			} };

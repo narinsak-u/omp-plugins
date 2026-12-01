@@ -18,7 +18,6 @@ function runScenario(scenario: string): void {
 		import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 		import { homedir } from "node:os";
 		import * as path from "node:path";
-		import { Editor, CombinedAutocompleteProvider } from "@oh-my-pi/pi-tui";
 		import extension from ${JSON.stringify(path.join(import.meta.dir, "index.ts"))};
 		import { CODESOOK_OMP_CONFIG_PATH } from "@codesook/omp-shared-display/config-store";
 		import { projectIntegrationConfigPath } from "@codesook/omp-shared-display/project-integrations";
@@ -54,29 +53,12 @@ function runScenario(scenario: string): void {
 			},
 		});
 		if (scenario.startsWith("autocomplete")) {
-			const plain = text => text, box = { topLeft: "+", topRight: "+", bottomLeft: "+", bottomRight: "+", horizontal: "-", vertical: "|", teeDown: "+", teeUp: "+", teeLeft: "+", teeRight: "+", cross: "+" };
-			const symbols = { cursor: ">", inputCursor: "|", boxRound: box, boxSharp: box, table: box, quoteBorder: "|", hrChar: "-", spinnerFrames: ["*"] };
-			const editor = new Editor({ borderColor: plain, symbols, selectList: { selectedPrefix: plain, selectedText: plain, description: plain, scrollInfo: plain, noMatch: plain, symbols } });
-			editor.setAutocompleteProvider(new CombinedAutocompleteProvider([{ name: commandName, ...command }], project));
-			const dropdown = () => editor.debugChildren.flatMap(child => child.render(160)).join("\\n");
-			const operations = () => [...dropdown().matchAll(/^[> ]*(status|init|auto|off)\\b/gm)].map(match => match[1]);
-			const update = (input, ready, message) => {
-				const { promise, resolve, reject } = Promise.withResolvers();
-				let handlingInput = true;
-				editor.onAutocompleteUpdate = () => {
-					if (handlingInput) return;
-					editor.onAutocompleteUpdate = undefined;
-					try { assert.ok(ready(), message + "\\n" + dropdown()); resolve(); } catch (error) { reject(error); }
-				};
-				for (const key of input) editor.handleInput(key);
-				handlingInput = false;
-				return promise;
-			};
+			const completions = prefix => command.getArgumentCompletions(prefix).map(item => item.value);
 			let submissions = 0, submitted;
 			const operation = scenario.endsWith("-off") ? "off" : "status";
 			const completed = scenario === "autocomplete-spaced-off" ? "/codegraph   OFF  " : "/codegraph " + operation;
 			for (const name of ["off", "OFF", "status"]) writeFileSync(path.join(project, name), "completion decoy");
-			editor.onSubmit = text => {
+			const submit = text => {
 				submissions++;
 				assert.equal(text, completed.trim());
 				submitted = command.handler(text.slice("/codegraph ".length), context);
@@ -87,23 +69,16 @@ function runScenario(scenario: string): void {
 				assert.deepEqual(readFileSync(config), before); assert.equal(readFileSync(database, "utf8"), "existing graph");
 			};
 			if (scenario === "autocomplete-complete" || scenario === "autocomplete-manual-off" || scenario === "autocomplete-spaced-off") {
-				await update(completed, () => editor.getText() === completed, "Typing a complete command must settle autocomplete");
+				assert.deepEqual(completions(completed.slice("/codegraph ".length)), [], "A complete command must offer no further completion");
 				untouched();
 			} else {
-				await update("/codegraph", () => editor.isShowingAutocomplete() && editor.debugChildren.some(child => child.getSelectedItem().value === commandName), "Typing must show the command-name dropdown");
-				untouched();
-				await update("\\t", () => operations().length === 4, "First Tab must chain the argument dropdown");
-				assert.equal(editor.getText(), "/codegraph ");
-				assert.deepEqual(operations().sort(), ["auto", "init", "off", "status"]);
+				assert.deepEqual(completions("").sort(), ["auto", "init", "off", "status"]);
 				untouched();
 				const prefix = operation === "off" ? "of" : "st";
-				await update(prefix, () => operations().length === 1 && operations()[0] === operation, "Argument prefix must filter to the chosen operation");
-				assert.equal(editor.getText(), "/codegraph " + prefix);
-				untouched();
-				editor.handleInput("\\t"); assert.equal(editor.getText(), completed);
+				assert.deepEqual(completions(prefix), [operation], "Argument prefix must filter to the chosen operation");
 				untouched();
 			}
-			editor.handleInput("\\r"); await submitted;
+			submit(completed.trim()); await submitted;
 			if (operation === "off") {
 				assert.deepEqual(JSON.parse(readFileSync(config)), { ...input, behavior: { ...input.behavior, codegraph: { policy: "off" } } });
 				assert.equal(policyStatus, "CodeGraph: suppressed");
@@ -148,8 +123,8 @@ test("root cancellation leaves policy and native project data untouched", () => 
 test("non-UI root offers explicit help without inspection or writes", () => runScenario("help"));
 test("root guidance choices preserve unrelated policy and global inputs", () => runScenario("policy"));
 test("root initialization and explicit commands expose usable graph and preserve policy", () => runScenario("init"));
-test("public Editor chains arguments on first Tab, filters status and executes only on Enter", () => runScenario("autocomplete"));
-test("public Editor executes manually typed status on one Enter after autocomplete settles", () => runScenario("autocomplete-complete"));
-test("public Editor manually typed off changes project policy on one Enter", () => runScenario("autocomplete-manual-off"));
-test("public Editor Tab-accepted off changes project policy on one Enter", () => runScenario("autocomplete-tab-off"));
-test("public Editor casing and trailing whitespace preserve one-Enter off with matching files", () => runScenario("autocomplete-spaced-off"));
+test("argument completions list every operation and filter by prefix before one submit executes it", () => runScenario("autocomplete"));
+test("a manually typed status offers no completion and executes on one submit", () => runScenario("autocomplete-complete"));
+test("a manually typed off offers no completion and changes project policy on one submit", () => runScenario("autocomplete-manual-off"));
+test("a prefix-completed off changes project policy on one submit", () => runScenario("autocomplete-tab-off"));
+test("casing and trailing whitespace preserve one-submit off with matching files", () => runScenario("autocomplete-spaced-off"));

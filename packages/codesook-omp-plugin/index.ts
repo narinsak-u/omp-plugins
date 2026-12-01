@@ -1,17 +1,15 @@
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { getSettingsListTheme } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionRows } from "@oh-my-pi/pi-coding-agent";
+import { keyOf } from "@codesook/omp-shared-display/tui";
 import {
 	Input,
-	SettingsList,
 	ScrollView,
-	Text,
-	matchesKey,
-	type Component,
+	SettingsList,
+	settingsListTheme,
 	type SettingItem,
-} from "@oh-my-pi/pi-tui";
+} from "@codesook/omp-shared-display/widgets";
 import {
 	defaultCodesookOmpConfig,
 	CODESOOK_OMP_CONFIG_CHANGED,
@@ -356,19 +354,19 @@ export function parsePluginList(raw: unknown): PluginPresence {
 /** Match both Kitty and legacy terminal encodings for Shift+Enter. */
 export function isShiftEnter(data: string): boolean {
 	return (
-		matchesKey(data, "shift+enter") ||
-		matchesKey(data, "shift+return") ||
+		keyOf(data) === "shift+enter" ||
+		data === "\u001b[13;2u" ||
 		data === "\u001b[13;2~" ||
 		data === "\u001b[27;2;13~"
 	);
 }
 
 function isEnter(data: string): boolean {
-	return matchesKey(data, "enter") || data === "\r" || data === "\n";
+	return keyOf(data) === "enter" || data === "\r" || data === "\n";
 }
 
 function isEscape(data: string): boolean {
-	return matchesKey(data, "escape") || matchesKey(data, "esc");
+	return keyOf(data) === "escape";
 }
 
 function featureEnabled(presence: PluginPresence, feature: ProjectFeature): boolean {
@@ -1008,7 +1006,7 @@ function validateDraft(draft: UnifiedSettingsDraft): string | undefined {
 	return undefined;
 }
 
-function inputSubmenu(current: string, done: (value?: string) => void): Component {
+function inputSubmenu(current: string, done: (value?: string) => void): ExtensionRows {
 	const input = new Input();
 	input.prompt = "> ";
 	input.setValue(current);
@@ -1331,16 +1329,16 @@ async function showStatus(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void
 		return;
 	}
 	await ctx.ui.custom<void>(
-		(tui, theme, _keybindings, done) => {
+		(ui, theme, _keybindings, done) => {
 			let snapshot: StatusSnapshot = {};
 			let closed = false;
 			void Promise.all([detectPresence(pi)]).then(([detected]) => {
 				if (closed) return;
 				snapshot = { presence: detected.presence, error: detected.error, root: readCodesookOmpConfig() };
-				tui.requestRender();
+				ui.requestRender();
 			});
-			const component: Component = {
-				render(width: number): readonly string[] {
+			const component: ExtensionRows = {
+				render(width: number): string[] {
 					const body = statusText(snapshot).split("\n");
 					return [theme.fg("accent", theme.bold("Codesook OMP Plugin Status")), ...body.map(line => line.length > width ? line.slice(0, width) : line), "", theme.fg("dim", "Enter/Esc close")];
 				},
@@ -1350,7 +1348,6 @@ async function showStatus(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void
 						done(undefined);
 					}
 				},
-				invalidate(): void {},
 			};
 			return component;
 		},
@@ -1390,7 +1387,7 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 	let legacySources = loaded.legacySources;
 	let error = loaded.errors.join("\n") || presenceError;
 	await ctx.ui.custom<void>(
-		(tui, theme, _keybindings, done) => {
+		(ui, theme, _keybindings, done) => {
 			let closed = false;
 			let textSubmenuOpen = false;
 			let confirmingApply = false;
@@ -1431,19 +1428,19 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 				sectionList = new SettingsList(
 					items,
 					Math.min(18, items.length),
-					getSettingsListTheme(),
+					settingsListTheme(theme),
 					(id, value) => {
 						updateDraft(draft, id, value);
 						error = undefined;
 						refresh();
-						tui.requestRender();
+						ui.requestRender();
 					},
 					() => {
 						openSectionId = undefined;
 						sectionList = undefined;
-						tui.requestRender();
+						ui.requestRender();
 					},
-					{ layout: "auto", typeToSearch: false, hint: "↑↓ navigate · Enter edit · Esc back · Shift+Enter apply" },
+					{ hint: "↑↓ navigate · Enter edit · Esc back · Shift+Enter apply" },
 				);
 			};
 			const apply = async (): Promise<void> => {
@@ -1451,7 +1448,7 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 				const validation = validateDraft(draft);
 				if (validation) {
 					error = validation;
-					tui.requestRender();
+					ui.requestRender();
 					return;
 				}
 				try {
@@ -1460,13 +1457,13 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 						pi.events.emit(CODESOOK_OMP_CONFIG_CHANGED, { config });
 					} catch (eventError) {
 						error = `Saved, but live-change event failed: ${eventError instanceof Error ? eventError.message : String(eventError)}`;
-						tui.requestRender();
+						ui.requestRender();
 						return;
 					}
 					finish();
 				} catch (applyError) {
 					error = applyError instanceof Error ? applyError.message : String(applyError);
-					tui.requestRender();
+					ui.requestRender();
 				}
 			};
 			const reload = (): void => {
@@ -1477,7 +1474,7 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 				baseline = snapshot();
 				openSectionId = undefined;
 				sectionList = undefined;
-				tui.requestRender();
+				ui.requestRender();
 			};
 			const menuEntries = (): { id: string; label: string; detail: string; description?: string }[] => [
 				...settingsSections(draft, presence).map(section => {
@@ -1502,7 +1499,7 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 					return;
 				}
 				confirmingDiscard = true;
-				tui.requestRender();
+				ui.requestRender();
 			};
 			const activate = (id: string): void => {
 				const section = settingsSections(draft, presence).find(candidate => candidate.id === id);
@@ -1512,16 +1509,16 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 					confirmingApply = true;
 				} else if (id === INIT_ACTION_ID) {
 					const result = initializePluginConfig(ctx, configPath);
-					initializationResult = new ScrollView(new Text(theme.fg(result.type === "error" ? "error" : "text", result.message), 0, 0), {
+					initializationResult = new ScrollView(theme.fg(result.type === "error" ? "error" : "text", result.message), {
 						height: 18,
 						theme: { track: text => theme.fg("dim", text), thumb: text => theme.fg("accent", text) },
 					});
 				} else if (id === STATUS_ACTION_ID) {
-					void showStatus(pi, ctx).then(() => tui.requestRender());
+					void showStatus(pi, ctx).then(() => ui.requestRender());
 					return;
 				} else if (id === GLYPH_STUDIO_ACTION_ID) {
 					const root = readCodesookOmpConfig(configPath);
-					void openGlyphStudio(pi, ctx, glyphTargets(draftFromRootConfig(root.valid ? root.value : undefined), configPath), configPath).then(() => tui.requestRender());
+					void openGlyphStudio(pi, ctx, glyphTargets(draftFromRootConfig(root.valid ? root.value : undefined), configPath), configPath).then(() => ui.requestRender());
 					return;
 				} else if (id === RELOAD_ACTION_ID) {
 					reload();
@@ -1530,12 +1527,12 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 					cancel();
 					return;
 				}
-				tui.requestRender();
+				ui.requestRender();
 			};
-			const component: Component = {
-				render(width: number): readonly string[] {
+			const component: ExtensionRows = {
+				render(width: number): string[] {
 					if (initializationResult) {
-						initializationResult.setHeight(Math.max(4, Math.min(18, (tui.terminal?.rows ?? 24) - 6)));
+						initializationResult.setHeight(Math.max(4, Math.min(18, ui.size().rows - 6)));
 						return [
 							theme.fg("accent", theme.bold("Configuration initialization result")),
 							...initializationResult.render(width),
@@ -1603,13 +1600,13 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 						} else {
 							initializationResult.handleScrollKey(data);
 						}
-						tui.requestRender();
+						ui.requestRender();
 						return;
 					}
 					if (confirmingDiscard) {
 						if (isEscape(data)) {
 							confirmingDiscard = false;
-							tui.requestRender();
+							ui.requestRender();
 						} else if (isShiftEnter(data)) {
 							confirmingDiscard = false;
 							void apply();
@@ -1621,7 +1618,7 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 					if (confirmingApply) {
 						if (isEscape(data)) {
 							confirmingApply = false;
-							tui.requestRender();
+							ui.requestRender();
 						} else if (isEnter(data) || isShiftEnter(data)) {
 							confirmingApply = false;
 							void apply();
@@ -1634,12 +1631,13 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 					}
 					if (sectionList) {
 						sectionList.handleInput(data);
-						tui.requestRender();
+						ui.requestRender();
 						return;
 					}
 					const entries = menuEntries();
-					if (matchesKey(data, "up")) menuIndex = (menuIndex + entries.length - 1) % entries.length;
-					else if (matchesKey(data, "down")) menuIndex = (menuIndex + 1) % entries.length;
+					const key = keyOf(data);
+					if (key === "up") menuIndex = (menuIndex + entries.length - 1) % entries.length;
+					else if (key === "down") menuIndex = (menuIndex + 1) % entries.length;
 					else if (isEnter(data)) {
 						activate(entries[menuIndex]!.id);
 						return;
@@ -1647,11 +1645,7 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 						cancel();
 						return;
 					}
-					tui.requestRender();
-				},
-				invalidate(): void {
-					sectionList?.invalidate();
-					initializationResult?.invalidate();
+					ui.requestRender();
 				},
 			};
 			return component;

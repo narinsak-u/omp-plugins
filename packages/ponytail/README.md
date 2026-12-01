@@ -16,7 +16,7 @@ As a published package:
 omp plugin install npm:@codesook/omp-ponytail
 ```
 
-From the repository, select the `ponytail` feature (opt-in): `omp plugin install 'github:seenark/omp-plugins[ponytail]'`. Requires OMP and pi-tui `>=18.2.8`; subagent inheritance needs OMP 18.3.2+.
+From the repository, select the `ponytail` feature (opt-in): `omp plugin install 'github:seenark/omp-plugins[ponytail]'`. Requires OMP and pi-tui `>=19.4.0`.
 
 ## Mode Levels and commands
 
@@ -33,7 +33,7 @@ Level choices append a `ponytail-mode` session entry (`{ "mode": "<level>" }`, t
 
 Typing exactly `stop ponytail` or `normal mode` (case-insensitive, trailing `.`/`!`/`?` ignored) as a user message turns Ponytail off for the session. Messages sent by extensions are ignored, and a sentence that merely contains the phrase does not match.
 
-A subagent starts at its parent's current level, including `off`, and records that level as its own `ponytail-mode` entry (OMP 18.3.2+ for `ctx.agent`; older hosts skip inheritance). A child's own entry wins, a later parent change does not move a running child, and a child whose parent is gone uses the saved default.
+A subagent starts at its parent's current level, including `off`, and records that level as its own `ponytail-mode` entry. A child's own entry wins, a later parent change does not move a running child, and a child whose parent is gone uses the saved default.
 
 ### Helper commands
 

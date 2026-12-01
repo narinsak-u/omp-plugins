@@ -7,6 +7,7 @@ import type {
 import { CODESOOK_OMP_CONFIG_CHANGED } from "@codesook/omp-shared-display/config-store";
 import { connectSharedDisplay } from "@codesook/omp-shared-display/client";
 import { onInstructionModeSuspension } from "@codesook/omp-shared-display/instruction-mode";
+import { keyOf } from "@codesook/omp-shared-display/tui";
 import { loadCavemanConfig, normalizeCavemanRootConfig } from "./config.ts";
 import {
 	loadCavemanSequence,
@@ -159,7 +160,8 @@ async function showCavemanStatus(
 				];
 			},
 			handleInput(data: string): void {
-				if (data === "\r" || data === "\n" || data === "\u001b") done(undefined);
+				const key = keyOf(data);
+				if (key === "enter" || key === "escape" || data === "\n") done(undefined);
 			},
 			invalidate(): void {},
 		}),
