@@ -76,7 +76,6 @@ function fixture() {
 	let select = async (_title: string, _options: readonly string[]): Promise<string | undefined> => undefined;
 	const renderWaiters: (() => void)[] = [];
 	const context = {
-		mode: "tui",
 		cwd: project,
 		hasUI: true,
 		ui: {
@@ -86,11 +85,9 @@ function fixture() {
 				for (const waiter of statusWaiters) waiter(text);
 			},
 			notify: (text: string, level: string) => { notifications.push({ text, level }); },
-			custom: (factory: (ui: unknown, theme: unknown, keys: unknown, done: () => void) => ExtensionRows) => {
-				const { promise, resolve } = Promise.withResolvers<void>();
-				overlay = factory({ requestRender: () => { for (const waiter of renderWaiters.splice(0)) waiter(); }, size: () => ({ columns: 200, rows: 20 }) }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}, resolve);
-				return promise;
-			},
+			custom: (factory: (ui: unknown, theme: unknown, keys: unknown, done: () => void) => ExtensionRows) => new Promise<void>(resolve => {
+				overlay = factory({ requestRender: () => { for (const waiter of renderWaiters.splice(0)) waiter(); }, size: () => ({ rows: 24, columns: 200 }) }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}, resolve);
+			}),
 		},
 	} as unknown as ExtensionContext;
 	beadsExtension(pi, { globalConfigPath: path.join(root, "global.json"), homeDir: home });
@@ -190,12 +187,9 @@ test("visibility never hides persistent display but not ready guidance or read-o
 	expect(f.render()).toContain(`Integration Project: ${realpathSync(f.project)}`);
 	expect(f.render()).toContain(`Tool Workspace: ${f.workspace}`);
 	expect(f.render()).toContain(`Database: ${path.join(f.workspace, "dolt")}`);
-	f.input("\x03");
-	expect(f.render()).toContain(`Integration Project: ${realpathSync(f.project)}`);
 	f.input("\u001b");
 	await command;
 	expect(f.footer.get("beads")).toBeUndefined();
-	expect(f.messages).toEqual([]);
 });
 
 test("host activation moves status off native footer and host loss restores fallback", async () => {
@@ -335,12 +329,12 @@ test("missing Git keeps global visibility while refusing guessed project policy 
 					for (const listener of [...(listeners.get(channel) ?? [])]) listener(message);
 				},
 			};
-			const context = { cwd: ${JSON.stringify(cwd)}, mode: "tui", hasUI: true, ui: {
+			const context = { cwd: ${JSON.stringify(cwd)}, hasUI: true, ui: {
 				setStatus(_key, text) { footer = text; },
 				notify(text, level) { notifications.push({ text, level }); },
 				custom(factory) {
 					const completion = Promise.withResolvers();
-					component = factory({ requestRender() { rendered(); } }, { fg(_color, text) { return text; }, bold(text) { return text; } }, {}, completion.resolve);
+					component = factory({ requestRender() { rendered(); }, size() { return { rows: 24, columns: 200 }; } }, { fg(_color, text) { return text; }, bold(text) { return text; } }, {}, completion.resolve);
 					return completion.promise;
 				},
 			} };

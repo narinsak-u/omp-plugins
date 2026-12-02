@@ -21,10 +21,13 @@ function runScenario(scenario: string): void {
 		import extension from ${JSON.stringify(path.join(import.meta.dir, "index.ts"))};
 		import { CODESOOK_OMP_CONFIG_PATH } from "@codesook/omp-shared-display/config-store";
 		import { projectIntegrationConfigPath } from "@codesook/omp-shared-display/project-integrations";
+		import { LEGACY_CONFIG_PATH, DEFAULT_GLYPH_DIRECTORY, expandHomePath, getLegacyConfigPath } from "../../caveman/src/types.ts";
+		import { HEADROOM_PROXY_TOKEN_FILE } from "../../headroom/client.ts";
+		import { LEGACY_CONFIG_PATH as legacyPrompt, DEFAULT_LEFT_GLYPH_TEXT_PATH, DEFAULT_RIGHT_GLYPH_TEXT_PATH, DEFAULT_STATUS_SPINNER_GLYPH_TEXT_PATH, DEFAULT_ACTIVITY_SPINNER_GLYPH_TEXT_PATH } from "../../prompt-border-style/src/main.ts";
 		const root = process.env.FIXTURE_ROOT, scenario = process.env.SCENARIO;
 		assert.equal(homedir(), process.env.HOME);
 		const project = path.join(root, "project"), config = projectIntegrationConfigPath(project), workspace = path.join(project, ".beads"), data = path.join(workspace, "history");
-		for (const file of [homedir(), CODESOOK_OMP_CONFIG_PATH, config, ...["PI_CODING_AGENT_DIR", "PI_SESSION_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "TMPDIR", "BUN_INSTALL_CACHE_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"].map(key => process.env[key])]) assert.ok(file.startsWith(root + path.sep), file);
+		for (const file of [homedir(), CODESOOK_OMP_CONFIG_PATH, config, workspace, LEGACY_CONFIG_PATH, getLegacyConfigPath(), expandHomePath(DEFAULT_GLYPH_DIRECTORY), HEADROOM_PROXY_TOKEN_FILE, legacyPrompt, DEFAULT_LEFT_GLYPH_TEXT_PATH, DEFAULT_RIGHT_GLYPH_TEXT_PATH, DEFAULT_STATUS_SPINNER_GLYPH_TEXT_PATH, DEFAULT_ACTIVITY_SPINNER_GLYPH_TEXT_PATH, ...["PI_CODING_AGENT_DIR", "PI_SESSION_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "TMPDIR", "BUN_INSTALL_CACHE_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"].map(key => process.env[key])]) assert.ok(file.startsWith(root + path.sep), file);
 		for (const key of ["HOME", "PI_CODING_AGENT_DIR", "PI_SESSION_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "TMPDIR", "BUN_INSTALL_CACHE_DIR"]) mkdirSync(process.env[key], { recursive: true });
 		mkdirSync(project);
 		mkdirSync(path.dirname(CODESOOK_OMP_CONFIG_PATH), { recursive: true });
@@ -32,8 +35,7 @@ function runScenario(scenario: string): void {
 		writeFileSync(CODESOOK_OMP_CONFIG_PATH, global);
 		const input = { version: 1, display: { beads: { visibility: "always" } }, behavior: { beads: { policy: scenario.endsWith("-off") ? "auto" : "off" }, codegraph: { policy: "auto" } }, custom: { keep: true } };
 		if (scenario !== "cancel" && scenario !== "help") { mkdirSync(path.dirname(config)); writeFileSync(config, JSON.stringify(input)); }
-		if (scenario === "policy" || scenario === "reuse" || scenario.startsWith("completion")) { mkdirSync(workspace); writeFileSync(data, "existing issue history"); }
-		if (scenario.startsWith("completion")) for (const name of ["off", "OFF", "status"]) writeFileSync(path.join(project, name), "completion decoy");
+		if (scenario === "policy" || scenario === "reuse" || scenario.startsWith("autocomplete")) { mkdirSync(workspace); writeFileSync(data, "existing issue history"); }
 		const agent = path.join(project, "AGENTS.md"), hook = path.join(project, "existing-hook");
 		writeFileSync(agent, "repository instructions"); writeFileSync(hook, "existing hook");
 		const inputs = [agent, hook, CODESOOK_OMP_CONFIG_PATH, ...(existsSync(config) && scenario !== "policy" ? [config] : []), ...(existsSync(data) ? [data] : [])].map(file => [file, readFileSync(file)]);
@@ -63,22 +65,39 @@ function runScenario(scenario: string): void {
 				return { code: 0, stdout: "", stderr: "" };
 			},
 		});
-		if (scenario.startsWith("completion")) {
-			const options = command.getArgumentCompletions("");
-			assert.deepEqual(options.map(item => item.value), ["status", "tasks", "init", "auto", "off"]);
-			assert.deepEqual(command.getArgumentCompletions("TA").map(item => item.value), ["tasks"]);
-			assert.equal(command.getArgumentCompletions("off").some(item => item.value === "off"), false);
-			assert.equal(existsSync(nativeStartup), false, "Suggestions must not inspect or execute commands");
-			for (const [file, bytes] of inputs) assert.deepEqual(readFileSync(file), bytes);
-			const operation = scenario === "completion-off" ? "  OFF  " : "status";
-			await command.handler(operation, context);
-			if (scenario === "completion-off") {
+		if (scenario.startsWith("autocomplete")) {
+			const completions = prefix => command.getArgumentCompletions(prefix).map(item => item.value);
+			let submissions = 0, submitted;
+			const operation = scenario.endsWith("-off") ? "off" : "status";
+			const completed = scenario === "autocomplete-spaced-off" ? "/beads   OFF  " : "/beads " + operation;
+			for (const name of ["off", "OFF", "status"]) writeFileSync(path.join(project, name), "completion decoy");
+			const submit = text => {
+				submissions++;
+				assert.equal(text, completed.trim());
+				submitted = command.handler(text.slice("/beads ".length), context);
+			};
+			const untouched = () => {
+				assert.equal(submissions, 0); assert.deepEqual(notifications, []); assert.equal(policyStatus, undefined);
+				assert.equal(existsSync(nativeStartup), false, "Autocomplete must not inspect or execute commands");
+				for (const [file, bytes] of inputs) assert.deepEqual(readFileSync(file), bytes);
+			};
+			if (scenario === "autocomplete-complete" || scenario === "autocomplete-manual-off" || scenario === "autocomplete-spaced-off") {
+				assert.deepEqual(completions(completed.slice("/beads ".length)), [], "A complete command must offer no further completion");
+				untouched();
+			} else {
+				assert.deepEqual(completions("").sort(), ["auto", "init", "off", "status", "tasks"]);
+				untouched();
+				const prefix = operation === "off" ? "of" : "st";
+				assert.deepEqual(completions(prefix), [operation], "Argument prefix must filter to the chosen operation");
+				untouched();
+			}
+			submit(completed.trim()); await submitted;
+			if (operation === "off") {
 				assert.deepEqual(JSON.parse(readFileSync(config)), { ...input, behavior: { ...input.behavior, beads: { policy: "off" } } });
 			} else {
 				assert.ok(notifications.at(-1)?.text.includes(workspace)); assert.ok(notifications.at(-1)?.text.includes("Beads: suppressed"));
 			}
-			assert.equal(policyStatus, "Beads: suppressed");
-			for (const [file, bytes] of inputs) if (file !== config || scenario !== "completion-off") assert.deepEqual(readFileSync(file), bytes);
+			assert.equal(submissions, 1); assert.equal(policyStatus, "Beads: suppressed");
 			for (const name of ["off", "OFF", "status"]) assert.equal(readFileSync(path.join(project, name), "utf8"), "completion decoy");
 		} else if (scenario === "cancel" || scenario === "help") {
 			await command.handler("", context);
@@ -119,5 +138,8 @@ test("root guidance choices and explicit commands preserve unrelated config and 
 test("root initialization reuses ready workspace without changing policy, data or hooks", () => runScenario("reuse"));
 test("Escape at initialization mode preserves policy, data, hooks and agent files", () => runScenario("mode-cancel"));
 test("Escape at initialization hooks cancels entire operation without writes", () => runScenario("hooks-cancel"));
-test("registered command suggestions are side-effect free and status executes only when invoked", () => runScenario("completion-status"));
-test("registered command suggestions do not change policy and explicit off preserves other data", () => runScenario("completion-off"));
+test("argument completions list every operation and filter by prefix before one submit executes it", () => runScenario("autocomplete"));
+test("a manually typed status offers no completion and executes on one submit", () => runScenario("autocomplete-complete"));
+test("a manually typed off offers no completion and changes project policy on one submit", () => runScenario("autocomplete-manual-off"));
+test("a prefix-completed off changes project policy on one submit", () => runScenario("autocomplete-tab-off"));
+test("casing and trailing whitespace preserve one-submit off with matching files", () => runScenario("autocomplete-spaced-off"));

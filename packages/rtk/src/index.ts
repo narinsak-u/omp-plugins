@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, ExtensionRows } from "@oh-my-pi/pi-coding-agent";
-import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
 import { truncate } from "@oh-my-pi/pi-tui/text/width";
+import { keyOf } from "@codesook/omp-shared-display/tui";
 import { connectSharedDisplay, type SharedDisplayPublisher } from "@codesook/omp-shared-display/client";
 import { CODESOOK_OMP_CONFIG_CHANGED, isRecord } from "@codesook/omp-shared-display/config-store";
 import { loadRtkConfig, normalizeRtkConfig } from "./config.ts";
@@ -142,15 +142,15 @@ export default function rtkExtension(pi: ExtensionAPI, options: RtkOptions = {})
 			ctx.ui.notify(text, "info");
 			return;
 		}
-		await ctx.ui.custom<void>((_tui, theme, _keys, done) => {
-			const rows: ExtensionRows = {
-				render: width => [theme.fg("accent", theme.bold("RTK Status")), ...text.split("\n").map(line => truncate(line, width, "…")), "", theme.fg("dim", "Enter/Esc close")],
+		await ctx.ui.custom<void>((_ui, theme, _keys, done) => {
+			const component: ExtensionRows = {
+				render: width => [theme.fg("accent", theme.bold("RTK Status")), ...text.split("\n").map(line => truncate(line, width)), "", theme.fg("dim", "Enter/Esc close")],
 				handleInput: data => {
-					const key = decodeKey(data, { kitty: true, backspaceIsCtrl: false })?.id;
+					const key = keyOf(data);
 					if (key === "enter" || key === "escape") done(undefined);
 				},
 			};
-			return rows;
+			return component;
 		}, { overlay: true });
 	};
 	pi.registerCommand("rtk", {

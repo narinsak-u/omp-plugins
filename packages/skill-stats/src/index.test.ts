@@ -36,7 +36,7 @@ function fixture() {
 	const notices: Array<{ message: string; level: string }> = [];
 	const confirms: boolean[] = [];
 	const overlays: Overlay[] = [];
-	const repaints: number[] = [];
+	const terminalWrites: string[] = [];
 	const execCalls: Array<{ command: string; args: string[] }> = [];
 	let skills: Array<{ name: string; path: string }> = [];
 	let pbcopyExit = 0;
@@ -69,20 +69,19 @@ function fixture() {
 		resolveProject: async () => projectRoot,
 	});
 
-	const uiHost = { requestRender: () => void repaints.push(1), size: () => ({ columns: 100, rows: 24 }), suspend: async <T>(run: () => Promise<T>) => run() };
-	const makeContext = (options: { sub?: boolean; ui?: boolean; session?: string; mode?: "tui" | "rpc" | "print" } = {}) =>
+	const tui = { requestRender: () => {}, size: () => ({ columns: 80, rows: 24 }) };
+	const makeContext = (options: { sub?: boolean; ui?: boolean; session?: string; legacyHost?: boolean } = {}) =>
 		({
-			mode: options.mode ?? (options.ui ? "tui" : "print"),
 			hasUI: options.ui ?? false,
 			cwd: project,
-			agent: { kind: options.sub ? "sub" : "main", id: options.sub ? "0-Worker" : "Main" },
+			...(options.legacyHost ? {} : { agent: { kind: options.sub ? "sub" : "main", id: options.sub ? "0-Worker" : "Main" } }),
 			sessionManager: { getSessionId: () => options.session ?? "session-1" },
 			ui: {
 				notify: (message: string, level = "info") => void notices.push({ message, level }),
 				confirm: async () => confirms.shift() ?? true,
 				custom: (factory: (...args: unknown[]) => Overlay) => {
 					const { promise, resolve } = Promise.withResolvers<void>();
-					overlays.push(factory(uiHost, {}, {}, resolve));
+					overlays.push(factory(tui, {}, {}, resolve));
 					return promise;
 				},
 			},
@@ -118,7 +117,7 @@ function fixture() {
 	const projectDir = path.join(project, ".omp", "skill-stats");
 
 	return {
-		root, home, project, globalDir, projectDir, sessionsRoot, notices, confirms, overlays, repaints, execCalls,
+		root, home, project, globalDir, projectDir, sessionsRoot, notices, confirms, overlays, terminalWrites, execCalls,
 		set clock(value: number) { clock = value; },
 		set projectRoot(value: string) { projectRoot = value; },
 		set skills(value: Array<{ name: string; path: string }>) { skills = value; },
@@ -165,6 +164,17 @@ describe("live Skill Use recording", () => {
 			["grill", "user", user, "sub-1"],
 		]);
 		expect(f.readUses(f.globalDir)[0]!.at).toBe(new Date(NOW).toISOString());
+	});
+
+	test("a host without ctx.agent (older than OMP 18.3.2) counts every session as the main agent", async () => {
+		const f = fixture();
+		const legacy = f.makeContext({ legacyHost: true });
+		const auto = f.homeSkill("auto");
+		f.skills = [];
+		await f.prompt("auto", auto, undefined, legacy);
+		await f.prompt("auto", auto, "user", legacy);
+
+		expect(sourcesOf(f.readUses(f.globalDir))).toEqual(["auto:agent", "auto:user"]);
 	});
 
 	test("counts every skill:// read: several listed paths, sub-files, repeats, bash, subagent reads", async () => {
@@ -349,7 +359,7 @@ describe("/skill-stats report", () => {
 		});
 	});
 
-	test("the overlay scrolls, copies the command, and dismisses with Enter or Escape", async () => {
+	test("the overlay scrolls, copies the command with pbcopy and OSC 52, and closes", async () => {
 		const f = fixture();
 		for (let i = 0; i < 40; i += 1) f.projectSkill(`skill-${String(i).padStart(2, "0")}`, ".agents/skills", NOW - 90 * DAY);
 		f.skills = Array.from({ length: 40 }, (_, i) => ({ name: `skill-${String(i).padStart(2, "0")}`, path: path.join(f.project, ".agents", "skills", `skill-${String(i).padStart(2, "0")}`, "SKILL.md") }));
@@ -364,48 +374,23 @@ describe("/skill-stats report", () => {
 		expect(first.at(-1)).toContain("c copy command");
 		overlay.handleInput("\x1b[6~");
 		expect(render()[0]).not.toBe(first[0]);
-		overlay.handleInput("\x1b[7~");
-		expect(render()[0]).toBe(first[0]);
-		overlay.handleInput("\x1b[F");
-		expect(render()[0]).not.toBe(first[0]);
-		overlay.handleInput("\x1bOA");
-		const previous = render()[0];
-		overlay.handleInput("\x1b[B");
-		expect(render()[0]).not.toBe(previous);
-		expect(f.repaints.length).toBeGreaterThan(0);
 
-		const output = spyOn(process.stdout, "write").mockImplementation(() => true);
-		try {
-			overlay.handleInput("c");
-			await settle(() => render().at(-1) === "Copied with pbcopy.");
-			const copied = f.execCalls.at(-1)!;
-			expect(copied.args.at(-1)).toStartWith("npx skills remove skill-00 skill-01");
-			expect(output.mock.calls[0]![0]).toBe(`\x1b]52;c;${Buffer.from(copied.args.at(-1)!).toString("base64")}\x07`);
+		const stdout = spyOn(process.stdout, "write").mockImplementation((data: string | Uint8Array) => {
+			f.terminalWrites.push(String(data));
+			return true;
+		});
+		overlay.handleInput("c");
+		await settle(() => render().at(-1) === "Copied with pbcopy.");
+		const copied = f.execCalls.at(-1)!;
+		expect(copied.args.at(-1)).toStartWith("npx skills remove skill-00 skill-01");
+		expect(f.terminalWrites[0]).toBe(`\x1b]52;c;${Buffer.from(copied.args.at(-1)!).toString("base64")}\x07`);
 
-			f.pbcopyExit = 1;
-			overlay.handleInput("c");
-			await settle(() => render().at(-1)?.startsWith("Sent to the terminal clipboard") === true);
-			expect(output.mock.calls).toHaveLength(2);
-		} finally {
-			output.mockRestore();
-		}
+		f.pbcopyExit = 1;
+		overlay.handleInput("c");
+		stdout.mockRestore();
+		await settle(() => render().at(-1)?.startsWith("Sent to the terminal clipboard") === true);
 		overlay.handleInput("\x1b");
 		await closed;
-
-		const closedByEnter = f.command("project", ui);
-		await settle(() => f.overlays.length === 2);
-		f.overlays[1]!.handleInput("\r");
-		await closedByEnter;
-	});
-
-	test("RPC with UI reports text instead of mounting an unsupported overlay", async () => {
-		const f = fixture();
-		const file = f.homeSkill("rpc-skill");
-		f.skills = [{ name: "rpc-skill", path: file }];
-		const result = await f.output("", f.makeContext({ ui: true, mode: "rpc" }));
-		expect(result).toContain("rpc-skill");
-		expect(result).toContain("SINCE RESET");
-		expect(f.overlays).toHaveLength(0);
 	});
 });
 

@@ -6,9 +6,12 @@ export interface SetupSettings {
 	modelRoles(): Record<string, string>;
 	fallbackChains(): Record<string, string[]>;
 	taskIsolation(): boolean;
+	/** `task.maxRecursionDepth`: subagent generations allowed; -1 is unlimited. */
+	taskRecursionDepth(): number;
 	setModelRole(role: string, model: string | undefined): void;
 	setFallbackChain(role: string, chain: string[] | undefined): void;
 	setTaskIsolation(enabled: boolean): void;
+	setTaskRecursionDepth(depth: number): void;
 	/** Persist queued writes, then re-read the stored config so the next read reflects disk. */
 	commit(): Promise<void>;
 }
@@ -17,6 +20,7 @@ export interface ConfigSnapshot {
 	roles: Record<string, string>;
 	chains: Record<string, string[]>;
 	isolation: boolean;
+	recursionDepth: number;
 }
 
 export type SaveResult =
@@ -31,17 +35,18 @@ export function snapshot(settings: SetupSettings): ConfigSnapshot {
 		roles: { ...settings.modelRoles() },
 		chains: Object.fromEntries(Object.entries(settings.fallbackChains()).map(([role, chain]) => [role, [...chain]])),
 		isolation: settings.taskIsolation(),
+		recursionDepth: settings.taskRecursionDepth(),
 	};
 }
 
 const canonical = (record: Record<string, unknown>): string => JSON.stringify(Object.entries(record).sort(([a], [b]) => (a < b ? -1 : 1)));
 
 export function sameConfig(a: ConfigSnapshot, b: ConfigSnapshot): boolean {
-	return a.isolation === b.isolation && canonical(a.roles) === canonical(b.roles) && canonical(a.chains) === canonical(b.chains);
+	return a.isolation === b.isolation && a.recursionDepth === b.recursionDepth && canonical(a.roles) === canonical(b.roles) && canonical(a.chains) === canonical(b.chains);
 }
 
 /** The config setup wants: `before` with only pstack roles and seat chains replaced. A configured seat gets an empty chain so OMP never swaps its model silently. */
-export function targetSnapshot(before: ConfigSnapshot, assignment: Assignment, isolation: boolean): ConfigSnapshot {
+export function targetSnapshot(before: ConfigSnapshot, assignment: Assignment, isolation: boolean, recursionDepth: number): ConfigSnapshot {
 	const roles = { ...before.roles };
 	const chains = { ...before.chains };
 	for (const id of PSTACK_ROLE_IDS) {
@@ -53,7 +58,7 @@ export function targetSnapshot(before: ConfigSnapshot, assignment: Assignment, i
 			else chains[id] = [];
 		}
 	}
-	return { roles, chains, isolation };
+	return { roles, chains, isolation, recursionDepth };
 }
 
 export function readAssignment(settings: SetupSettings): Assignment {
@@ -69,6 +74,7 @@ function applyDiff(settings: SetupSettings, from: ConfigSnapshot, to: ConfigSnap
 		if (canonical({ chain: from.chains[role] }) !== canonical({ chain: to.chains[role] })) settings.setFallbackChain(role, to.chains[role]);
 	}
 	if (from.isolation !== to.isolation) settings.setTaskIsolation(to.isolation);
+	if (from.recursionDepth !== to.recursionDepth) settings.setTaskRecursionDepth(to.recursionDepth);
 }
 
 function message(error: unknown): string {
@@ -76,12 +82,12 @@ function message(error: unknown): string {
 }
 
 /**
- * Write `assignment` (and task isolation) through the settings API, read it back, and restore the
+ * Write `assignment` (and task isolation and recursion depth) through the settings API, read it back, and restore the
  * snapshot when the readback differs from what was written. Only pstack roles and seat chains change.
  */
-export async function saveAssignment(settings: SetupSettings, assignment: Assignment, isolation: boolean): Promise<SaveResult> {
+export async function saveAssignment(settings: SetupSettings, assignment: Assignment, isolation: boolean, recursionDepth: number): Promise<SaveResult> {
 	const before = snapshot(settings);
-	const target = targetSnapshot(before, assignment, isolation);
+	const target = targetSnapshot(before, assignment, isolation, recursionDepth);
 	if (sameConfig(before, target)) return { ok: true, changed: false };
 	let reason: string;
 	try {

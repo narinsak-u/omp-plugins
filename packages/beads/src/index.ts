@@ -3,8 +3,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, ExtensionRows } from "@oh-my-pi/pi-coding-agent";
-import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
 import { truncate } from "@oh-my-pi/pi-tui/text/width";
+import { keyOf } from "@codesook/omp-shared-display/tui";
 import { connectSharedDisplay, type SharedDisplayPublisher } from "@codesook/omp-shared-display/client";
 import { CODESOOK_OMP_CONFIG_CHANGED, isRecord, readCodesookOmpConfig } from "@codesook/omp-shared-display/config-store";
 import { readIntegrationSettings, resolveIntegrationProject, setProjectIntegrationPolicy, type IntegrationPolicy, type IntegrationVisibility } from "@codesook/omp-shared-display/project-integrations";
@@ -192,7 +192,7 @@ export default function beadsExtension(pi: ExtensionAPI, options: BeadsOptions =
 		await refresh(ctx);
 	};
 	const showStatus = async (ctx: ExtensionContext): Promise<void> => {
-		if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui.custom !== "function") {
+		if (!ctx.hasUI || typeof ctx.ui.custom !== "function") {
 			const current = await refresh(ctx);
 			if (current) ctx.ui.notify(formatBeadsStatus(current), "info");
 			return;
@@ -205,15 +205,14 @@ export default function beadsExtension(pi: ExtensionAPI, options: BeadsOptions =
 				text = current ? formatBeadsStatus(current) : "Project changed during inspection; run /beads status again.";
 				ui.requestRender();
 			});
-			const rows: ExtensionRows = {
+			const component: ExtensionRows = {
 				render: width => [theme.fg("accent", theme.bold("Beads Status")), ...text.split("\n").map(line => truncate(line, width)), "", theme.fg("dim", "Enter/Esc close")],
 				handleInput: data => {
-					const key = decodeKey(data, { kitty: false, backspaceIsCtrl: false })?.id;
+					const key = keyOf(data);
 					if (key === "enter" || key === "escape") { closed = true; done(undefined); }
 				},
-				dispose: () => { closed = true; },
 			};
-			return rows;
+			return component;
 		}, { overlay: true });
 	};
 	const taskView = async (ctx: ExtensionContext, current: BeadsStatus | undefined): Promise<TaskLine[]> => {
@@ -227,7 +226,7 @@ export default function beadsExtension(pi: ExtensionAPI, options: BeadsOptions =
 		}
 	};
 	const showTasks = async (ctx: ExtensionContext): Promise<void> => {
-		if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui.custom !== "function") {
+		if (!ctx.hasUI || typeof ctx.ui.custom !== "function") {
 			const lines = await taskView(ctx, await refresh(ctx, { quiet: true }));
 			ctx.ui.notify(lines.map(line => line.text).join("\n"), "info");
 			return;
@@ -248,12 +247,12 @@ export default function beadsExtension(pi: ExtensionAPI, options: BeadsOptions =
 			changeListeners.add(reload);
 			void refresh(ctx, { quiet: true }).then(reload);
 			const pageRows = (): number => Math.max(3, ui.size().rows - 6);
-			const rows: ExtensionRows = {
+			const component: ExtensionRows = {
 				render: width => {
-					const page = pageRows();
-					offset = Math.min(offset, Math.max(0, lines.length - page));
-					const shown = lines.slice(offset, offset + page);
-					const scrollable = lines.length > page;
+					const rows = pageRows();
+					offset = Math.min(offset, Math.max(0, lines.length - rows));
+					const shown = lines.slice(offset, offset + rows);
+					const scrollable = lines.length > rows;
 					return [
 						theme.fg("accent", theme.bold("Beads Tasks")),
 						...shown.map(line => line.kind === "heading" ? theme.bold(truncate(line.text, width)) : truncate(line.text, width)),
@@ -262,7 +261,7 @@ export default function beadsExtension(pi: ExtensionAPI, options: BeadsOptions =
 					];
 				},
 				handleInput: data => {
-					const key = decodeKey(data, { kitty: false, backspaceIsCtrl: false })?.id;
+					const key = keyOf(data);
 					if (key === "enter" || key === "escape") {
 						closed = true;
 						changeListeners.delete(reload);
@@ -272,9 +271,8 @@ export default function beadsExtension(pi: ExtensionAPI, options: BeadsOptions =
 						ui.requestRender();
 					}
 				},
-				dispose: () => { closed = true; changeListeners.delete(reload); },
 			};
-			return rows;
+			return component;
 		}, { overlay: true });
 	};
 	type InitializeOutcome = "ready" | "cancelled" | "failed";

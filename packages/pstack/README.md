@@ -6,7 +6,7 @@
 
 [pstack](https://github.com/cursor/plugins/tree/main/pstack) workflows for [oh-my-pi](https://github.com/can1357/oh-my-pi). pstack does nothing until you start it.
 
-Tracks Upstream pstack 0.15.46, Pinned Revision `7a583913eb1b8d1a0ee76753d1a2cf072e7b54f9`. Vendored Content and its file list are recorded in `THIRD-PARTY-NOTICES.txt`.
+Tracks Upstream pstack 0.15.50, Pinned Revision `eb55343ae3a4756eb49fee9367d1e870992414b4`. Vendored Content and its file list are recorded in `THIRD-PARTY-NOTICES.txt`.
 
 ## Install
 
@@ -137,7 +137,7 @@ Running it again with the same choices changes nothing. Presets pick tiers from 
 
 `/pstack preset <name>` applies a preset (`claude-only`, `claude-codex` or `lean`) and then saves it exactly as setup's Save does: seat and single-vendor rules, one probe turn per model (nothing is written when one fails), the isolation question, a write limited to `pstack-*` roles and, if you agree, `task.isolation.enabled`, readback and restore. The presets fill only the seats they need: `claude-only` fills the work roles and seats A to C with the top, mid and cheap Claude models, `lean` fills seats A and B, and unfilled seats stay unset. `claude-codex` is `claude-only` plus one Codex seat (seat D) with `pstack-judge` on Codex. Every role is written at the thinking level described under Setup. A preset whose roles already match your config makes no model call, so rerunning it costs nothing. When you already have `pstack-*` roles, `claude-codex` is a delta: it verifies Codex first, adds one Codex seat in your first free seat (none when a seat already runs Codex), moves `pstack-judge` to Codex and keeps every other role. `claude-only` and `lean` replace the `pstack-*` roles with their own set.
 
-`/pstack doctor` is read-only and prints one line per finding at the worst severity found:
+/pstack doctor is read-only and prints one line per finding at the worst severity found. It warns when `task.maxRecursionDepth` is below 2, and `/pstack setup` offers to raise it.
 
 | Check | Flags |
 | --- | --- |
@@ -147,6 +147,7 @@ Running it again with the same choices changes nothing. Presets pick tiers from 
 | `instruction-modes` | whether Caveman and Ponytail are loaded and whether the suspend settings switch them off while pstack is active. It reads the loaded commands: the event bus does not list subscribers, so it cannot prove a plugin listens |
 | `display-host` | no Display Host running, so the Status Segment is not shown |
 | `task-isolation` | `task.isolation.enabled` is off; panel builders and arena or swarm writers need it |
+| `task-recursion` | `task.maxRecursionDepth` is below 2; `/pstack doctor` warns and `/pstack setup` offers to raise it |
 
 ## Model roles
 

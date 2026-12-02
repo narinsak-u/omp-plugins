@@ -1,12 +1,21 @@
-import type { ComposerShape, ExtensionAPI, ExtensionUIContext, Theme } from "@oh-my-pi/pi-coding-agent";
-import { cfgCompaction } from "@oh-my-pi/pi-coding-agent/session/context-settings";
-import { settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { computeCompactionBoundaries } from "@oh-my-pi/pi-coding-agent/session/context-usage";
+import type {
+	ComposerChromeContext,
+	ComposerRowContext,
+	ComposerShape,
+	ExtensionAPI,
+	ExtensionRows,
+	ExtensionTheme,
+	ExtensionUIContext,
+} from "@oh-my-pi/pi-coding-agent";
+import { settings } from "@oh-my-pi/pi-coding-agent";
+import { signal } from "@oh-my-pi/pi-tui";
+import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { mkdir, rename, unlink } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
 	CODESOOK_OMP_CONFIG_CHANGED,
+	CODESOOK_OMP_CONFIG_PATH,
 	isRecord as isCodesookOmpRecord,
 	readCodesookOmpConfig,
 	readCodesookOmpSection,
@@ -15,9 +24,15 @@ import {
 	type CodesookOmpConfig,
 } from "@codesook/omp-shared-display/config-store";
 import { parseFrameSequenceAsset } from "@codesook/omp-shared-display/client";
-import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
-import { truncate as truncateToWidth, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
-import type { AutocompleteItem } from "@oh-my-pi/pi-coding-agent/autocomplete/autocomplete";
+import { keyOf } from "@codesook/omp-shared-display/tui";
+import {
+	Input,
+	SelectList,
+	SettingsList,
+	selectListTheme,
+	settingsListTheme,
+	type SettingItem,
+} from "@codesook/omp-shared-display/widgets";
 import {
 	CONTEXT_RAIL_ROLES,
 	DEFAULT_CONTEXT_RAIL_CONFIG,
@@ -40,36 +55,112 @@ import {
 	renderContextRailRows,
 	normalizeContextRailConfig,
 } from "./context-rail";
-import {
-	borderStyles,
-	STYLE_NAMES,
-	LAYOUT_NAMES,
-	GLYPH_TEXT_FILE_NAMES,
-	CONFIG_DIRECTORY,
-	CONFIG_PATH,
-	LEGACY_CONFIG_PATH,
-	DEFAULT_LEFT_GLYPH_FRAME,
-	DEFAULT_PROMPT_BORDER_CONFIG,
-	HOST_SPINNER_FRAME_MS,
-	buildTimedSpinnerFrames,
-	getGlyphTextPath,
-	isBorderStyleName,
-	isBorderLayoutName,
-	normalizePromptBorderConfig,
-	type BorderStyleName,
-	type BorderLayoutName,
-	type PromptBorderState,
-	type PromptBorderConfig,
-	type PromptBorderConfigInput,
-	type PromptBorderGlyphSide,
-	type PromptBorderGlyphSlot,
-	type PromptBorderSpinnerGlyphConfig,
-	type PromptBorderGlyphs,
-	type SpinnerType,
-} from "./config.ts";
-export * from "./config.ts";
 export { DEFAULT_CONTEXT_RAIL_CONFIG } from "./context-rail";
 
+export type SpinnerType = "status" | "activity";
+type AutocompleteItem = { value: string; label: string; description?: string };
+
+const DEFAULT_RESERVE_TOKENS = 16_384;
+const DEFAULT_THRESHOLD_CEILING_TOKENS = 690_000;
+
+function isFinitePositive(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function readCompactionSettings(): Record<string, unknown> | undefined {
+	try {
+		const global = settings.getGlobalSettings().compaction;
+		const project = settings.getProjectSettings().compaction;
+		return {
+			...(isRecord(global) ? global : {}),
+			...(isRecord(project) ? project : {}),
+		};
+	} catch {
+		return undefined;
+	}
+}
+
+/** Window less its reserve, never reaching the whole window (the host's prompt budget). */
+function compactionPromptBudgetTokens(contextWindow: number, reserveSetting: unknown): number {
+	const defaulted = !isFinitePositive(reserveSetting);
+	const proportional = Math.max(1, Math.floor(contextWindow * 0.15));
+	const reserve = Math.max(Math.floor(contextWindow * 0.15), defaulted ? DEFAULT_RESERVE_TOKENS : reserveSetting);
+	const budgetReserve = (defaulted && reserve >= contextWindow - proportional) || reserve >= contextWindow ? proportional : reserve;
+	return Math.max(0, Math.min(contextWindow - 1, contextWindow - budgetReserve));
+}
+
+function compactionThresholdTokens(contextWindow: number, compaction: Record<string, unknown>): number {
+	if (isFinitePositive(compaction.thresholdTokens)) {
+		if (compaction.thresholdTokens >= contextWindow) return compactionPromptBudgetTokens(contextWindow, compaction.reserveTokens);
+		return Math.min(contextWindow - 1, Math.max(1, compaction.thresholdTokens));
+	}
+	if (!isFinitePositive(compaction.thresholdPercent)) {
+		return Math.min(compactionPromptBudgetTokens(contextWindow, compaction.reserveTokens), DEFAULT_THRESHOLD_CEILING_TOKENS);
+	}
+	return Math.floor(contextWindow * (Math.min(99, Math.max(1, compaction.thresholdPercent)) / 100));
+}
+
+/**
+ * Where auto-compaction fires, as a percent of the context window. omp 19.4.0 exports no boundary
+ * helper, so this follows the host's threshold policy from the global and project compaction settings.
+ * Speculation lead is a host-internal policy, so no speculation boundary is drawn.
+ */
+function computeCompactionBoundaries(contextWindow: number): ContextRailBoundaries | undefined {
+	if (!(contextWindow > 0)) return undefined;
+	const compaction = readCompactionSettings();
+	if (compaction === undefined || compaction.enabled === false) return undefined;
+	if (Array.isArray(compaction.methodOrder) && compaction.methodOrder.length === 0) return undefined;
+	const threshold = compactionThresholdTokens(contextWindow, compaction);
+	if (!(threshold > 0) || threshold > contextWindow) return undefined;
+	return { thresholdPercent: (threshold / contextWindow) * 100, speculationPercent: null };
+}
+export type BorderStyleName =
+	| "round"
+	| "sharp"
+	| "heavy"
+	| "dashed"
+	| "heavy-dashed"
+	| "heavy-top"
+	| "double"
+	| "double-top"
+	| "double-side"
+	| "ascii"
+	| "block"
+	| "vertical"
+	| "double-vertical"
+	| "horizontal"
+	| "double-horizontal";
+
+export type BorderLayoutName = "full" | "bottom" | "sides" | "top-bottom" | "default";
+
+export type PromptBorderState = {
+	style: BorderStyleName;
+	layout: BorderLayoutName;
+};
+
+export type PromptBorderGlyphConfig = {
+	frameMs: number;
+	glyphs: string;
+	frames: string[];
+};
+
+export type PromptBorderGlyphSide = "left" | "right";
+type PromptBorderSpinnerGlyphSlot = SpinnerType;
+export type PromptBorderGlyphSlot = PromptBorderGlyphSide | PromptBorderSpinnerGlyphSlot;
+type PromptBorderSpinnerGlyphConfig = Record<PromptBorderSpinnerGlyphSlot, PromptBorderGlyphConfig>;
+
+export type PromptBorderConfig = {
+	style: BorderStyleName;
+	layout: BorderLayoutName;
+	leftGlyph: PromptBorderGlyphConfig;
+	rightGlyph: PromptBorderGlyphConfig;
+	spinnerGlyphs: PromptBorderSpinnerGlyphConfig;
+	contextRail: ContextRailConfig;
+};
+
+export type PromptBorderConfigInput = Omit<PromptBorderConfig, "contextRail"> & {
+	contextRail?: ContextRailConfig;
+};
 export type PromptBorderConfigPathOptions = {
 	configPath?: string;
 	destinationPath?: string;
@@ -186,7 +277,7 @@ function contextRailBoundariesEqual(
 	);
 }
 
-function updateContextRailState(runtime: ContextRailRuntime, usage: ContextRailUsage | undefined): boolean {
+function updateContextRailState(runtime: ContextRailRuntime, usage: ContextRailUsage | undefined, notify = true): boolean {
 	const previousUsage = runtime.usage;
 	const usageChanged =
 		previousUsage?.tokens !== usage?.tokens ||
@@ -199,17 +290,13 @@ function updateContextRailState(runtime: ContextRailRuntime, usage: ContextRailU
 		usage.contextWindow > 0 &&
 		Number.isFinite(usage.percent)
 	) {
-		const compaction = cfgCompaction.get(settings);
-		boundaries =
-			compaction.methodOrder.length > 0
-				? (computeCompactionBoundaries(compaction, usage.contextWindow) ?? undefined)
-				: undefined;
+		boundaries = computeCompactionBoundaries(usage.contextWindow);
 	}
 	const boundariesChanged = !contextRailBoundariesEqual(runtime.boundaries, boundaries);
 	if (!usageChanged && !boundariesChanged) return false;
 	runtime.usage = usage;
 	runtime.boundaries = boundaries;
-	runtime.requestRender?.();
+	if (notify) runtime.requestRender?.();
 	return true;
 }
 
@@ -233,9 +320,10 @@ function markContextRailDraftActivity(runtime: ContextRailRuntime, text: string)
 
 function resolveThemeSymbol(theme: unknown, name: string, fallback: string): string {
 	try {
-		const symbol = isRecord(theme) ? theme.symbol : undefined;
+		const symbols = isRecord(theme) ? theme.symbols : undefined;
+		const symbol = isRecord(symbols) ? symbols.symbol : undefined;
 		if (typeof symbol !== "function") return fallback;
-		const value = symbol.call(theme, name);
+		const value = symbol.call(symbols, name);
 		return typeof value === "string" && value.trim().length > 0 ? value : fallback;
 	} catch {
 		return fallback;
@@ -356,7 +444,7 @@ function replaceContextRailConfig(
 
 
 
-function createContextRailPalette(theme: Theme, horizontal: string): ContextRailPalette {
+function createContextRailPalette(theme: Pick<ExtensionTheme, "fg" | "symbols">, horizontal: string): ContextRailPalette {
 	const speculation = resolveThemeSymbol(theme, "context.speculation", "╎");
 	const threshold = resolveThemeSymbol(theme, "context.compaction", "┃");
 	return {
@@ -375,6 +463,35 @@ function createContextRailPalette(theme: Theme, horizontal: string): ContextRail
 	};
 }
 
+export type PromptBorderGlyphs = {
+	readonly topLeft: string;
+	readonly topRight: string;
+	readonly bottomLeft: string;
+	readonly bottomRight: string;
+	readonly horizontal: string;
+	readonly vertical: string;
+};
+
+export const borderStyles: Record<BorderStyleName, PromptBorderGlyphs> = {
+	round: { topLeft: "╭", topRight: "╮", bottomLeft: "╰", bottomRight: "╯", horizontal: "─", vertical: "│" },
+	sharp: { topLeft: "┌", topRight: "┐", bottomLeft: "└", bottomRight: "┘", horizontal: "─", vertical: "│" },
+	heavy: { topLeft: "┏", topRight: "┓", bottomLeft: "┗", bottomRight: "┛", horizontal: "━", vertical: "┃" },
+	dashed: { topLeft: "┌", topRight: "┐", bottomLeft: "└", bottomRight: "┘", horizontal: "╌", vertical: "╎" },
+	"heavy-dashed": { topLeft: "┏", topRight: "┓", bottomLeft: "┗", bottomRight: "┛", horizontal: "╍", vertical: "╏" },
+	"heavy-top": { topLeft: "┍", topRight: "┑", bottomLeft: "┕", bottomRight: "┙", horizontal: "━", vertical: "│" },
+	double: { topLeft: "╔", topRight: "╗", bottomLeft: "╚", bottomRight: "╝", horizontal: "═", vertical: "║" },
+	"double-top": { topLeft: "╒", topRight: "╕", bottomLeft: "╘", bottomRight: "╛", horizontal: "═", vertical: "│" },
+	"double-side": { topLeft: "╓", topRight: "╖", bottomLeft: "╙", bottomRight: "╜", horizontal: "─", vertical: "║" },
+	ascii: { topLeft: "+", topRight: "+", bottomLeft: "+", bottomRight: "+", horizontal: "-", vertical: "|" },
+	block: { topLeft: "▲", topRight: "▲", bottomLeft: "▼", bottomRight: "▼", horizontal: " ", vertical: "█" },
+	vertical: { topLeft: "┌", topRight: "┐", bottomLeft: "└", bottomRight: "┘", horizontal: " ", vertical: "│" },
+	"double-vertical": { topLeft: "╓", topRight: "╖", bottomLeft: "╙", bottomRight: "╜", horizontal: " ", vertical: "║" },
+	horizontal: { topLeft: "┌", topRight: "┐", bottomLeft: "└", bottomRight: "┘", horizontal: "─", vertical: " " },
+	"double-horizontal": { topLeft: "╒", topRight: "╕", bottomLeft: "╘", bottomRight: "╛", horizontal: "═", vertical: " " },
+};
+
+const STYLE_NAMES = Object.keys(borderStyles) as BorderStyleName[];
+const LAYOUT_NAMES = ["full", "bottom", "sides", "top-bottom", "default"] as const;
 const PRIMARY_COMMAND_OPTIONS = [...STYLE_NAMES, "status", "style", "layout", "reset", "rail", "glyphs"] as const;
 const CONTEXT_RAIL_PLACEMENTS = ["inside", "above", "below"] as const satisfies readonly ContextRailPlacement[];
 const CONTEXT_RAIL_VISIBILITIES = ["always", "toggle", "collapse-while-typing"] as const satisfies readonly ContextRailVisibility[];
@@ -390,12 +507,21 @@ const CONTEXT_RAIL_ROLE_PURPOSES = {
 	compaction: "automatic-compaction threshold",
 	maximum: "100% context-window edge",
 } satisfies Record<ContextRailRole, string>;
+const GLYPH_TEXT_FILE_NAMES = {
+	left: "prompt-border-left-glyphs.txt",
+	right: "prompt-border-right-glyphs.txt",
+	status: "prompt-border-status-spinner-glyphs.txt",
+	activity: "prompt-border-activity-spinner-glyphs.txt",
+} as const;
 const CONTEXT_RAIL_LABEL_FILE_NAME = "label.txt";
 const CONTEXT_RAIL_POINTER_FILE_NAME = "pointer.txt";
 const CONTEXT_RAIL_USAGE =
 	"Usage: /context-rail [on|off|toggle|status|init [glyphs]] | placement <inside|above|below> | visibility <always|toggle|collapse-while-typing> | pointer <auto|visible|hidden> | labels <auto|bar-only|always> | label-glyph <on|off> | position <left|center|right>";
 const USAGE =
 	"Usage: /prompt-border [status|<style> [layout]|layout <layout>|reset|rail toggle|glyphs debug [frames|demo|on|off]]";
+const DEFAULT_GLYPH_FRAME_MS = 70;
+const DEFAULT_SPINNER_GLYPH_FRAME_MS = 80;
+export const HOST_SPINNER_FRAME_MS = 80;
 const LOADING_GLYPH_DEBUG_ROOT_OPTIONS = ["debug"] as const;
 const LOADING_GLYPH_DEBUG_ACTIONS = ["frames", "demo", "on", "off"] as const;
 const PROMPT_BORDER_MENU = [
@@ -495,6 +621,37 @@ async function resolvePromptBorderMenu(args: string, ctx: { hasUI: boolean; ui: 
 	return command;
 }
 const SPINNER_GLYPH_SLOTS = ["status", "activity"] as const satisfies readonly SpinnerType[];
+const CONFIG_DIRECTORY = path.join(os.homedir(), ".config", "codesook-omp", "prompt-border");
+export const CONFIG_PATH = CODESOOK_OMP_CONFIG_PATH;
+export const LEGACY_CONFIG_PATH = path.join(CONFIG_DIRECTORY, "config.json");
+
+export const DEFAULT_LEFT_GLYPH_TEXT_PATH = path.join(CONFIG_DIRECTORY, GLYPH_TEXT_FILE_NAMES.left);
+export const DEFAULT_RIGHT_GLYPH_TEXT_PATH = path.join(CONFIG_DIRECTORY, GLYPH_TEXT_FILE_NAMES.right);
+export const DEFAULT_STATUS_SPINNER_GLYPH_TEXT_PATH = path.join(CONFIG_DIRECTORY, GLYPH_TEXT_FILE_NAMES.status);
+export const DEFAULT_ACTIVITY_SPINNER_GLYPH_TEXT_PATH = path.join(CONFIG_DIRECTORY, GLYPH_TEXT_FILE_NAMES.activity);
+export const DEFAULT_LEFT_GLYPH_TEXT =
+	"􁦘􁦙  􁦚􁦛  􁦜􁦝  􁦞􁦟  􁦠􁦡  􁦢􁦣  􁦤􁦥  􁦦􁦧  􁦨􁦩  􁦪􁦫  􁦬􁦭  􁦮􁦯  􁦰􁦱  􁦲􁦳  􁦴􁦵  􁦶􁦷  􁦸􁦹  􁦺􁦻  􁦼􁦽  􁦾􁦿  􁧀􁧁  􁧂􁧃  􁧄􁧅  􁧆􁧇  􁧈􁧉  􁧊􁧋  􁧌􁧍  􁧎􁧏  􁧐􁧑  􁧒􁧓  􁧔􁧕  􁧖􁧗  􁧘􁧙  􁧚􁧛  􁧜􁧝  􁧞􁧟  􁧠􁧡  􁧢􁧣  􁧤􁧥  􁧦􁧧  􁧨􁧩  􁧪􁧫  􁧬􁧭  􁧮􁧯  􁧰􁧱  􁧲􁧳  􁧴􁧵  􁧶􁧷  􁧸􁧹  􁧺􁧻  􁧼􁧽  􁧾􁧿  􁨀􁨁  􁨂􁨃  􁨄􁨅  􁨆􁨇  􁨈􁨉  􁨊􁨋  􁨌􁨍  􁨎􁨏  􁨐􁨑  􁨒􁨓  􁨔􁨕  􁨖􁨗  􁨘􁨙  􁨚􁨛  􁨜􁨝  􁨞􁨟  􁨠􁨡  􁨢􁨣  􁨤􁨥  􁨦􁨧  􁨨􁨩";
+
+
+export function parseGlyphFrames(glyphs: string): string[] {
+	return parseFrameSequenceAsset(glyphs)?.frames.map(frame => frame.join("\n")) ?? [];
+}
+const DEFAULT_LEFT_GLYPH_FRAME = parseGlyphFrames(DEFAULT_LEFT_GLYPH_TEXT)[0] ?? "";
+
+export function buildTimedSpinnerFrames(
+	frames: readonly string[],
+	frameMs: number,
+	hostFrameMs = HOST_SPINNER_FRAME_MS,
+): string[] {
+	if (frames.length === 0) return [];
+	if (!Number.isFinite(frameMs) || frameMs <= 0) return [frames[0]!];
+	const safeHostFrameMs = Number.isFinite(hostFrameMs) && hostFrameMs > 0 ? hostFrameMs : HOST_SPINNER_FRAME_MS;
+	const hostFrameCount = Math.max(1, Math.round((frames.length * frameMs) / safeHostFrameMs));
+	return Array.from({ length: hostFrameCount }, (_unused, hostFrameIndex) => {
+		const sourceFrameIndex = Math.floor((hostFrameIndex * safeHostFrameMs) / frameMs) % frames.length;
+		return frames[sourceFrameIndex]!;
+	});
+}
 
 export type PromptLoadingGlyphDebugAction =
 	| { kind: "frames" }
@@ -574,6 +731,36 @@ export function formatPromptLoadingGlyphDemoSummary(config: PromptBorderConfigIn
 	].join("\n");
 }
 
+const emptySpinnerGlyphConfig = (): PromptBorderSpinnerGlyphConfig => ({
+	status: { frameMs: DEFAULT_SPINNER_GLYPH_FRAME_MS, glyphs: "", frames: [] },
+	activity: { frameMs: DEFAULT_SPINNER_GLYPH_FRAME_MS, glyphs: "", frames: [] },
+});
+
+export const DEFAULT_PROMPT_BORDER_CONFIG: PromptBorderConfig = {
+	style: "double",
+	layout: "full",
+	leftGlyph: { frameMs: DEFAULT_GLYPH_FRAME_MS, glyphs: "", frames: [] },
+	rightGlyph: { frameMs: DEFAULT_GLYPH_FRAME_MS, glyphs: "", frames: [] },
+	spinnerGlyphs: emptySpinnerGlyphConfig(),
+	contextRail: { ...DEFAULT_CONTEXT_RAIL_CONFIG },
+};
+
+export const EXAMPLE_PROMPT_BORDER_CONFIG: PromptBorderConfig = {
+	style: "double",
+	layout: "full",
+	leftGlyph: {
+		frameMs: 0,
+		glyphs: DEFAULT_LEFT_GLYPH_TEXT,
+		frames: parseGlyphFrames(DEFAULT_LEFT_GLYPH_TEXT).slice(0, 1),
+	},
+	rightGlyph: {
+		frameMs: DEFAULT_GLYPH_FRAME_MS,
+		glyphs: "",
+		frames: [],
+	},
+	spinnerGlyphs: emptySpinnerGlyphConfig(),
+	contextRail: { ...DEFAULT_CONTEXT_RAIL_CONFIG },
+};
 
 export type PromptBorderAction =
 	| { kind: "status" }
@@ -586,6 +773,8 @@ export type PromptBorderAction =
 let activeBorder: PromptBorderState = { style: "double", layout: "full" };
 let activeConfig: PromptBorderConfig = DEFAULT_PROMPT_BORDER_CONFIG;
 let activeContextRailRuntime: ContextRailRuntime | undefined;
+let promptBorderKeyHandlerRemoval: (() => void) | undefined;
+let contextRailWidgetRequestRender: (() => void) | undefined;
 let sessionStyleOverride: BorderStyleName | undefined;
 let sessionLayoutOverride: BorderLayoutName | undefined;
 let sessionRailEnabledOverride: boolean | undefined;
@@ -594,6 +783,7 @@ let didReadInvalidConfig = false;
 let didNotifyInvalidConfig = false;
 let lastInvalidConfigPath = CONFIG_PATH;
 const promptLoadingGlyphDebugEnabledSessions = new WeakSet<ExtensionUIContext["setWorkingMessage"]>();
+const promptLoadingGlyphDebugMountedSessions = new WeakSet<ExtensionUIContext["setWidget"]>();
 
 function notifyInvalidConfig(ctx: { ui: { notify: (message: string, level?: "info" | "warning" | "error") => void } }): void {
 	if (!didReadInvalidConfig || didNotifyInvalidConfig) return;
@@ -609,10 +799,16 @@ function buildPromptLoadingGlyphDebugMessage(config: PromptBorderConfig): string
 	return `[status ${statusReport.visibleFrames.length}/${statusReport.sourceFrames.length}] [activity ${activityReport.visibleFrames.length}/${activityReport.sourceFrames.length}] Working…`;
 }
 
-function clearPromptLoadingGlyphDebugUi(ctx: { ui: Pick<ExtensionUIContext, "setWorkingMessage"> }): void {
-	if (!promptLoadingGlyphDebugEnabledSessions.has(ctx.ui.setWorkingMessage)) return;
-	ctx.ui.setWorkingMessage();
-	promptLoadingGlyphDebugEnabledSessions.delete(ctx.ui.setWorkingMessage);
+function clearPromptLoadingGlyphDebugUi(ctx: { ui: Pick<ExtensionUIContext, "setWidget" | "setWorkingMessage"> }): void {
+	const { setWidget, setWorkingMessage } = ctx.ui;
+	if (promptLoadingGlyphDebugMountedSessions.has(setWidget)) {
+		setWidget("prompt-loading-glyphs-debug", undefined);
+		promptLoadingGlyphDebugMountedSessions.delete(setWidget);
+	}
+	if (promptLoadingGlyphDebugEnabledSessions.has(setWorkingMessage)) {
+		setWorkingMessage();
+		promptLoadingGlyphDebugEnabledSessions.delete(setWorkingMessage);
+	}
 }
 
 function contextRailRoleFrame(runtime: ContextRailRuntime, role: ContextRailRole): string {
@@ -686,23 +882,23 @@ function mountContextRailWidget(ctx: { hasUI: boolean; ui: { setWidget?: Extensi
 	ctx.ui.setWidget(
 		CONTEXT_RAIL_WIDGET_KEY,
 		(ui, theme) => {
-			runtime.requestRender = ui.requestRender;
+			const request = (): void => ui.requestRender();
+			contextRailWidgetRequestRender = request;
 			return {
 				render(width: number): readonly string[] {
 					if (!contextRailVisible(runtime)) return [];
-					refreshContextRailUsage(runtime);
+					refreshContextRailUsage(runtime, false);
 					scheduleContextRailRoleFrames(runtime);
-					const horizontal = borderStyles[activeBorder.style].horizontal;
 					return renderContextRailRows(
 						width,
-						createContextRailPalette(theme, horizontal),
+						createContextRailPalette(theme, theme.symbols.box.horizontal),
 						runtime.usage,
 						runtime.boundaries,
 						contextRailRenderOptions(runtime),
 					);
 				},
 				dispose(): void {
-					runtime.requestRender = undefined;
+					if (contextRailWidgetRequestRender === request) contextRailWidgetRequestRender = undefined;
 				},
 			};
 		},
@@ -710,11 +906,49 @@ function mountContextRailWidget(ctx: { hasUI: boolean; ui: { setWidget?: Extensi
 	);
 }
 
+function mountPromptLoadingGlyphDebugWidget(
+	ctx: { ui: Pick<ExtensionUIContext, "setWidget"> },
+	config: PromptBorderConfig,
+): void {
+	const { setWidget } = ctx.ui;
+	setWidget("prompt-loading-glyphs-debug", (ui, theme) => {
+		const summary = formatPromptLoadingGlyphDemoSummary(config).split("\n");
+		const spinners = SPINNER_GLYPH_SLOTS.map(slot => {
+			const glyphConfig = config.spinnerGlyphs[slot];
+			const timed = buildTimedSpinnerFrames(glyphConfig.frames, glyphConfig.frameMs);
+			const hostFrames = slot === "status" ? theme.symbols.spinnerFrames : theme.symbols.activityFrames;
+			return { slot, frames: timed.length > 0 ? timed : [...hostFrames] };
+		});
+		let frameIndex = 0;
+		const timer = setInterval(() => {
+			frameIndex += 1;
+			ui.requestRender();
+		}, HOST_SPINNER_FRAME_MS);
+		timer.unref?.();
+		return {
+			render(width: number): readonly string[] {
+				const lines = [
+					...summary,
+					...spinners.map(({ slot, frames }) => `${frames[frameIndex % Math.max(1, frames.length)] ?? ""} ${slot} loading`),
+				];
+				return lines.map(line => ` ${truncate(line, Math.max(0, width - 1))}`);
+			},
+			dispose(): void {
+				clearInterval(timer);
+			},
+		};
+	});
+	promptLoadingGlyphDebugMountedSessions.add(setWidget);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
 }
 
+export function getGlyphTextPath(configPath: string, slot: PromptBorderGlyphSlot): string {
+	const assetDirectory = configPath === CONFIG_PATH ? CONFIG_DIRECTORY : path.dirname(configPath);
+	return path.join(assetDirectory, GLYPH_TEXT_FILE_NAMES[slot]);
+}
 function expandHome(rawPath: string): string {
 	if (rawPath === "~") return os.homedir();
 	if (rawPath.startsWith("~/")) return path.join(os.homedir(), rawPath.slice(2));
@@ -996,6 +1230,55 @@ function parsePromptBorderConfigJson(rawText: string): { json: unknown; invalid:
 	}
 }
 
+export function normalizePromptBorderConfig(
+	raw: unknown,
+	glyphTexts: Partial<Record<PromptBorderGlyphSlot, string>> = {},
+	contextRailGlyphAsset: ContextRailGlyphAsset = { frames: [], fps: undefined },
+	contextRailPointerGlyphAsset: ContextRailGlyphAsset = { frames: [], fps: undefined },
+): PromptBorderConfig {
+	const promptBorder = isRecord(raw) && isRecord(raw.promptBorder) ? raw.promptBorder : {};
+	const contextRail = isRecord(raw) && isRecord(raw.contextRail) ? raw.contextRail : {};
+	const leftGlyph = isRecord(promptBorder.leftGlyph) ? promptBorder.leftGlyph : {};
+	const rightGlyph = isRecord(promptBorder.rightGlyph) ? promptBorder.rightGlyph : {};
+	const spinnerGlyphs = isRecord(promptBorder.spinnerGlyphs) ? promptBorder.spinnerGlyphs : {};
+	const style =
+		typeof promptBorder.style === "string" && isBorderStyleName(promptBorder.style)
+			? promptBorder.style
+			: DEFAULT_PROMPT_BORDER_CONFIG.style;
+	const layout =
+		typeof promptBorder.layout === "string" && isBorderLayoutName(promptBorder.layout)
+			? promptBorder.layout
+			: DEFAULT_PROMPT_BORDER_CONFIG.layout;
+	const normalizeGlyph = (glyph: Record<string, unknown>, slot: PromptBorderGlyphSlot): PromptBorderGlyphConfig => {
+		const glyphText =
+			typeof glyphTexts[slot] === "string"
+				? glyphTexts[slot]
+				: typeof glyph.glyphs === "string"
+					? glyph.glyphs
+					: slot === "left"
+						? DEFAULT_LEFT_GLYPH_FRAME
+						: "";
+		const sequence = glyphText.trim().length > 0 ? parseFrameSequenceAsset(glyphText) : undefined;
+		const sourceFrames = sequence?.frames.map(frame => frame.join("\n")) ?? [];
+		const frames = sequence?.fps === undefined ? sourceFrames.slice(0, 1) : sourceFrames;
+		return {
+			frameMs: sequence?.fps === undefined ? 0 : 1000 / sequence.fps,
+			glyphs: frames.length > 0 ? glyphText : "",
+			frames,
+		};
+	};
+	return {
+		style,
+		layout,
+		leftGlyph: normalizeGlyph(leftGlyph, "left"),
+		rightGlyph: normalizeGlyph(rightGlyph, "right"),
+		spinnerGlyphs: {
+			status: normalizeGlyph(isRecord(spinnerGlyphs.status) ? spinnerGlyphs.status : {}, "status"),
+			activity: normalizeGlyph(isRecord(spinnerGlyphs.activity) ? spinnerGlyphs.activity : {}, "activity"),
+		},
+		contextRail: normalizeContextRailConfig(contextRail, contextRailGlyphAsset, contextRailPointerGlyphAsset),
+	};
+}
 
 type PersistedPromptBorderConfig = {
 	merged: Record<string, unknown>;
@@ -1332,6 +1615,68 @@ export type SpinnerGlyphFrameOverride = {
 };
 export type SpinnerGlyphFrameOverrides = Partial<Record<SpinnerType, SpinnerGlyphFrameOverride>>;
 
+type SpinnerFrameTheme = {
+	readonly symbols: { readonly spinnerFrames: readonly string[]; readonly activityFrames: readonly string[] };
+};
+const SPINNER_FRAME_PROPERTIES = { status: "spinnerFrames", activity: "activityFrames" } as const satisfies Record<
+	SpinnerType,
+	keyof SpinnerFrameTheme["symbols"]
+>;
+
+/** Replaces the theme's spinner frame lists (what omp's loaders and status line read); returns the restore. */
+export function installSpinnerGlyphFrames(
+	themeInstance: SpinnerFrameTheme,
+	frameOverrides: SpinnerGlyphFrameOverrides,
+): (() => void) | undefined {
+	const overrides: Array<{ property: (typeof SPINNER_FRAME_PROPERTIES)[SpinnerType]; frames: string[] }> = [];
+	for (const type of SPINNER_GLYPH_SLOTS) {
+		const override = frameOverrides[type];
+		if (override === undefined) continue;
+		const frames = buildTimedSpinnerFrames(override.frames, override.frameMs);
+		if (frames.length > 0) overrides.push({ property: SPINNER_FRAME_PROPERTIES[type], frames });
+	}
+	if (overrides.length === 0) return undefined;
+	const symbols = themeInstance.symbols;
+	const saved = overrides.map(({ property }) => ({ property, descriptor: Object.getOwnPropertyDescriptor(symbols, property) }));
+	for (const { property, frames } of overrides) {
+		Object.defineProperty(symbols, property, { configurable: true, enumerable: true, writable: true, value: frames });
+	}
+	return () => {
+		for (const { property, descriptor } of saved) {
+			if (descriptor) Object.defineProperty(symbols, property, descriptor);
+			else Reflect.deleteProperty(symbols, property);
+		}
+	};
+}
+
+export function isBorderStyleName(value: string): value is BorderStyleName {
+	return (STYLE_NAMES as readonly string[]).includes(value);
+}
+
+export function isBorderLayoutName(value: string): value is BorderLayoutName {
+	return (LAYOUT_NAMES as readonly string[]).includes(value);
+}
+
+const spinnerGlyphFrameRestores = new WeakMap<object, () => void>();
+
+function restoreSpinnerGlyphFrames(themeInstance: SpinnerFrameTheme | undefined): void {
+	if (themeInstance === undefined) return;
+	const restore = spinnerGlyphFrameRestores.get(themeInstance.symbols);
+	if (restore === undefined) return;
+	spinnerGlyphFrameRestores.delete(themeInstance.symbols);
+	restore();
+}
+
+function applySpinnerGlyphFrames(themeInstance: SpinnerFrameTheme | undefined, config: PromptBorderConfig): void {
+	restoreSpinnerGlyphFrames(themeInstance);
+	if (themeInstance === undefined) return;
+	const restore = installSpinnerGlyphFrames(themeInstance, {
+		status: config.spinnerGlyphs.status,
+		activity: config.spinnerGlyphs.activity,
+	});
+	if (restore !== undefined) spinnerGlyphFrameRestores.set(themeInstance.symbols, restore);
+}
+
 export function getPromptBorderArgumentCompletions(argumentPrefix: string): AutocompleteItem[] | null {
 	const normalized = argumentPrefix.toLowerCase();
 	const hasTrailingSpace = /\s$/u.test(normalized);
@@ -1521,88 +1866,205 @@ export function parsePromptBorderArgs(args: string, current: PromptBorderState):
 	return { kind: "invalid" };
 }
 
-const PROMPT_BORDER_SHAPE_ID = "prompt-border";
-
-function promptBorderShapeId(state: PromptBorderState): string {
-	return `${PROMPT_BORDER_SHAPE_ID}-${state.style}-${state.layout}`;
+function promptBorderShapeId(layout: BorderLayoutName): string {
+	return `codesook-prompt-border-${layout}`;
 }
 
-function createPromptBorderShape(state: PromptBorderState): ComposerShape & { readonly label: string } {
-	const glyphs = borderStyles[state.style];
-	const sideBorders = state.layout !== "top-bottom";
-	const hasTop = state.layout === "full" || state.layout === "top-bottom" || state.layout === "default";
-	const hasBottom = state.layout === "full" || state.layout === "bottom" || state.layout === "top-bottom";
-	return {
-		id: promptBorderShapeId(state),
-		label: `Prompt Border: ${state.style} ${state.layout}`,
-		description: "Prompt Border chrome with the host-owned editor",
-		statusAttachment: hasTop ? "top-border" : "top-band",
-		sideBorders,
-		paddingX: 1,
-		sideWidth: paddingX => (sideBorders ? paddingX + 1 : 0),
-		top(cx) {
-			const status = cx.status;
-			if (!hasTop) return status?.content;
-			const fill = Math.max(0, cx.width - 4);
-			const left = cx.border(`${glyphs.topLeft}${glyphs.horizontal}`);
-			const right = cx.border(`${glyphs.horizontal}${glyphs.topRight}`);
-			if (!status) return left + cx.border(glyphs.horizontal.repeat(fill)) + right;
-			const content = status.width <= fill ? status.content : truncateToWidth(status.content, Math.max(0, fill - 1));
-			const used = status.width <= fill ? status.width : visibleWidth(content);
-			return left + content + cx.border(glyphs.horizontal.repeat(Math.max(0, fill - used))) + right;
-		},
-		bottom: hasBottom
-			? cx => cx.border(`${glyphs.bottomLeft}${glyphs.horizontal.repeat(Math.max(0, cx.width - 2))}${glyphs.bottomRight}`)
-			: undefined,
-		row(cx) {
-			const rail = activeContextRailRuntime;
-			const railWidth = Math.max(0, cx.width - (sideBorders ? 2 * (cx.paddingX + 1) : 2));
-			const railRows =
-				cx.first && rail?.config.placement === "inside" && contextRailVisible(rail)
-					? (refreshContextRailUsage(rail),
-						renderContextRailRows(
-							railWidth,
-							rail.palette(glyphs.horizontal),
-							rail.usage,
-							rail.boundaries,
-							contextRailRenderOptions(rail),
-						).map(row =>
-							sideBorders
-								? cx.border(`${glyphs.vertical}${" ".repeat(cx.paddingX)}`) +
-									row +
-									cx.border(`${" ".repeat(cx.paddingX)}${glyphs.vertical}`)
-								: ` ${row} `,
-						))
-					: [];
-			const text = `${cx.gutter ? cx.border(cx.gutter) : ""}${cx.text}${cx.pad}`;
-			const content = sideBorders
-				? cx.border(`${glyphs.vertical}${" ".repeat(cx.paddingX)}`) +
-					text +
-					cx.border(`${" ".repeat(Math.max(0, cx.paddingX - cx.overflow))}${glyphs.vertical}`)
-				: text;
-			return railRows.length === 0 ? [content] : { rows: [...railRows, content], textRow: railRows.length };
-		},
-	};
+export function renderBottomBorderLine(width: number, glyphs: PromptBorderGlyphs, color: (str: string) => string): string {
+	return color(`${glyphs.bottomLeft}${glyphs.horizontal.repeat(Math.max(0, width - 2))}${glyphs.bottomRight}`);
 }
 
-function registerPromptBorderShapes(pi: ExtensionAPI): void {
-	for (const style of STYLE_NAMES) {
-		for (const layout of LAYOUT_NAMES) {
-			pi.registerComposerShape(createPromptBorderShape({ style, layout }));
-		}
+type GlyphAnimation = { frame: number; timer: Timer | undefined };
+const glyphAnimations: Record<PromptBorderGlyphSide, GlyphAnimation> = {
+	left: { frame: 0, timer: undefined },
+	right: { frame: 0, timer: undefined },
+};
+
+/** Shapes read this signal while painting, so writing it repaints the composer. */
+const composerRepaint = signal(0);
+
+function requestComposerRepaint(): void {
+	composerRepaint.update(count => count + 1);
+}
+
+function requestContextRailRender(): void {
+	requestComposerRepaint();
+	contextRailWidgetRequestRender?.();
+}
+
+function clearGlyphAnimations(): void {
+	for (const animation of Object.values(glyphAnimations)) {
+		clearTimeout(animation.timer);
+		animation.timer = undefined;
+		animation.frame = 0;
 	}
 }
 
-function applyPromptBorderShape(ctx: { ui: ExtensionUIContext }, state: PromptBorderState): void {
-	ctx.ui.composer?.setShape(promptBorderShapeId(state));
+function currentGlyphFrame(side: PromptBorderGlyphSide): string | undefined {
+	const glyphConfig = side === "left" ? activeConfig.leftGlyph : activeConfig.rightGlyph;
+	if (glyphConfig.frames.length === 0) return undefined;
+	const animation = glyphAnimations[side];
+	if (glyphConfig.frames.length > 1 && glyphConfig.frameMs > 0 && animation.timer === undefined) {
+		animation.timer = setTimeout(() => {
+			animation.timer = undefined;
+			animation.frame = (animation.frame + 1) % glyphConfig.frames.length;
+			requestComposerRepaint();
+		}, glyphConfig.frameMs);
+		animation.timer.unref?.();
+	}
+	return glyphConfig.frames[animation.frame % glyphConfig.frames.length];
 }
 
-function restorePromptBorderShape(ctx: { ui: ExtensionUIContext }): void {
+/** `frame` clipped or padded to exactly `region` cells. */
+function fitGlyphFrame(frame: string, region: number): string {
+	if (region <= 0) return "";
+	const fitted = visibleWidth(frame) > region ? truncate(frame, region, "") : frame;
+	return fitted + " ".repeat(Math.max(0, region - visibleWidth(fitted)));
+}
+
+function contextRailInsideRows(
+	layout: BorderLayoutName,
+	cx: ComposerRowContext,
+	glyphs: PromptBorderGlyphs,
+): readonly string[] {
+	const runtime = activeContextRailRuntime;
+	if (runtime === undefined || runtime.config.placement !== "inside" || !contextRailVisible(runtime)) return [];
+	refreshContextRailUsage(runtime, false);
+	scheduleContextRailRoleFrames(runtime);
+	const contents = renderContextRailRows(
+		Math.max(0, cx.width - 2),
+		runtime.palette(glyphs.horizontal),
+		runtime.usage,
+		runtime.boundaries,
+		contextRailRenderOptions(runtime),
+	);
+	if (layout === "top-bottom") return contents.map(content => ` ${content} `);
+	const side = cx.border(glyphs.vertical);
+	return contents.map(content => `${side}${content}${side}`);
+}
+
+/** The box's top border with the status line in it. */
+function promptBorderTopBorderRow(cx: ComposerChromeContext, glyphs: PromptBorderGlyphs): string {
+	const { paddingX, width, status } = cx;
+	const left = cx.border(`${glyphs.topLeft}${glyphs.horizontal.repeat(paddingX)}`);
+	const right = cx.border(`${glyphs.horizontal.repeat(paddingX)}${glyphs.topRight}`);
+	const fill = Math.max(0, width - (paddingX + 1) * 2);
+	if (!status) return left + cx.border(glyphs.horizontal.repeat(fill)) + right;
+	const content = status.width <= fill ? status.content : truncate(status.content, Math.max(0, fill - 1));
+	const used = status.width <= fill ? status.width : visibleWidth(content);
+	return left + content + cx.border(glyphs.horizontal.repeat(Math.max(0, fill - used))) + right;
+}
+
+/** Only the status line, without border glyphs (the bottom and sides layouts draw no top border). */
+function promptBorderStatusOnlyRow(cx: ComposerChromeContext): string | undefined {
+	const status = cx.status;
+	if (status === undefined || status.width <= 0) return undefined;
+	const side = cx.paddingX + 1;
+	const fill = Math.max(0, cx.width - side * 2);
+	const content = status.width <= fill ? status.content : truncate(status.content, fill);
+	return " ".repeat(side) + content + " ".repeat(Math.max(0, cx.width - side - visibleWidth(content)));
+}
+
+function promptBorderRows(layout: BorderLayoutName, cx: ComposerRowContext): string[] | { rows: string[]; textRow: number } {
+	composerRepaint();
+	const glyphs = borderStyles[activeBorder.style];
+	const { paddingX } = cx;
+	const sided = layout !== "top-bottom";
+	const merged = layout === "default" && cx.last;
+	// The row context carries no cursor row; the glyphs go on the last text row, where the caret usually is.
+	const leftFrame = cx.last ? currentGlyphFrame("left") : undefined;
+	const rightFrame = cx.last ? currentGlyphFrame("right") : undefined;
+	let rows: string[];
+	if (cx.last && cx.imeSafeCursorTail) {
+		const lead = sided ? cx.border(glyphs.vertical) : " ";
+		rows = [`${lead}${" ".repeat(paddingX)}${cx.text}`];
+		if (merged) rows.push(renderBottomBorderLine(cx.width, glyphs, cx.border));
+	} else {
+		const lead = merged ? cx.border(glyphs.bottomLeft) : sided ? cx.border(glyphs.vertical) : " ";
+		const corner = merged ? cx.border(glyphs.bottomRight) : sided ? cx.border(glyphs.vertical) : " ";
+		const leftRegion =
+			leftFrame !== undefined && paddingX > 0
+				? fitGlyphFrame(leftFrame, paddingX)
+				: merged && paddingX > 0
+					? cx.border(glyphs.horizontal + " ".repeat(paddingX - 1))
+					: " ".repeat(paddingX);
+		const beforeCorner = Math.max(1, paddingX + 1 - cx.overflow) - 1;
+		const tailWidth = cx.pad.length + beforeCorner;
+		let tail: string;
+		if (rightFrame !== undefined && tailWidth > 0) {
+			const region = Math.min(visibleWidth(rightFrame), tailWidth);
+			const fitted = visibleWidth(rightFrame) > region ? truncate(rightFrame, region, "") : rightFrame;
+			tail = " ".repeat(tailWidth - visibleWidth(fitted)) + fitted;
+		} else {
+			const closesWithHorizontal = merged && beforeCorner >= 1;
+			tail =
+				cx.pad +
+				" ".repeat(beforeCorner - (closesWithHorizontal ? 1 : 0)) +
+				(closesWithHorizontal ? cx.border(glyphs.horizontal) : "");
+		}
+		rows = [`${lead}${leftRegion}${cx.text}${tail}${corner}`];
+	}
+	if (!cx.first) return rows;
+	const rail = contextRailInsideRows(layout, cx, glyphs);
+	return rail.length === 0 ? rows : { rows: [...rail, ...rows], textRow: rail.length };
+}
+
+/**
+ * One composer shape per layout. Style, glyph frames and the Context Rail are read from the active
+ * session state while painting, so they change without re-registering; `composerRepaint` repaints.
+ */
+function createPromptBorderShape(layout: BorderLayoutName): ComposerShape & { readonly label: string } {
+	const bordersTop = layout === "full" || layout === "top-bottom" || layout === "default";
+	const separateBottom = layout === "full" || layout === "bottom" || layout === "top-bottom";
+	return {
+		id: promptBorderShapeId(layout),
+		label: `Prompt Border (${layout})`,
+		description: LAYOUT_DESCRIPTIONS[layout],
+		statusAttachment: bordersTop ? "top-border" : "top-band",
+		bottomBar: "none",
+		sideBorders: true,
+		paddingX: 2,
+		sideWidth: paddingX => paddingX + 1,
+		top: cx => {
+			composerRepaint();
+			return bordersTop ? promptBorderTopBorderRow(cx, borderStyles[activeBorder.style]) : promptBorderStatusOnlyRow(cx);
+		},
+		row: cx => promptBorderRows(layout, cx),
+		bottom: separateBottom
+			? cx => {
+					composerRepaint();
+					return renderBottomBorderLine(cx.width, borderStyles[activeBorder.style], cx.border);
+				}
+			: undefined,
+	};
+}
+
+function installPromptBorderComposer(ctx: { ui: ExtensionUIContext }): void {
+	const composer = ctx.ui.composer;
+	if (composer === undefined) return;
+	promptBorderKeyHandlerRemoval?.();
+	const runtime = activeContextRailRuntime;
+	promptBorderKeyHandlerRemoval =
+		runtime === undefined
+			? undefined
+			: composer.addKeyHandler(() => {
+					// Keys reach this handler before the composer edits the draft; read the text afterwards.
+					setTimeout(() => markContextRailDraftActivity(runtime, ctx.ui.getEditorText()), 0);
+					return false;
+				});
+	composer.setShape(promptBorderShapeId(activeBorder.layout));
+	requestComposerRepaint();
+}
+
+function uninstallPromptBorderComposer(ctx: { ui: ExtensionUIContext }): void {
+	promptBorderKeyHandlerRemoval?.();
+	promptBorderKeyHandlerRemoval = undefined;
+	clearGlyphAnimations();
 	ctx.ui.composer?.setShape(undefined);
 }
 
-function refreshContextRailUsage(runtime: ContextRailRuntime): void {
-	updateContextRailState(runtime, runtime.getContextUsage?.());
+function refreshContextRailUsage(runtime: ContextRailRuntime, notify = true): void {
+	updateContextRailState(runtime, runtime.getContextUsage?.(), notify);
 }
 
 function refreshContextRail(ctx: {
@@ -1772,6 +2234,343 @@ async function initializeMissingContextRailAssets(
 	);
 }
 
+type PromptBorderDialogApplyResult = { config?: PromptBorderConfig; error?: string };
+type PromptBorderDialogCallbacks = {
+	apply: (draft: PromptBorderConfig) => Promise<PromptBorderDialogApplyResult>;
+	reload: () => Promise<PromptBorderConfig>;
+	showPaths: () => void;
+	initializePromptAssets: () => Promise<void>;
+	initializeContextRailAssets: (draft: PromptBorderConfig) => Promise<void>;
+};
+
+function validatePromptBorderDraft(config: PromptBorderConfig): string | undefined {
+	if (!isBorderStyleName(String(config.style))) return `Invalid border style: ${String(config.style)}`;
+	if (!isBorderLayoutName(String(config.layout))) return `Invalid border layout: ${String(config.layout)}`;
+	const rail = config.contextRail;
+	if (typeof rail.enabled !== "boolean") return "Context Rail enabled must be boolean";
+	if (!(CONTEXT_RAIL_PLACEMENTS as readonly string[]).includes(String(rail.placement))) return "Invalid Context Rail placement";
+	if (!(CONTEXT_RAIL_VISIBILITIES as readonly string[]).includes(String(rail.visibility))) return "Invalid Context Rail visibility";
+	if (!(CONTEXT_RAIL_MODES as readonly string[]).includes(String(rail.mode))) return "Invalid Context Rail mode";
+	if (!(CONTEXT_RAIL_POINTERS as readonly string[]).includes(String(rail.pointer.visibility))) {
+		return "Invalid Context Rail pointer visibility";
+	}
+	if (!(CONTEXT_RAIL_LABELS as readonly string[]).includes(String(rail.labels))) return "Invalid Context Rail labels";
+	if (!(CONTEXT_RAIL_POSITIONS as readonly string[]).includes(String(rail.labelPosition))) {
+		return "Invalid Context Rail label position";
+	}
+	if (typeof rail.showLabelGlyph !== "boolean") return "Context Rail showLabelGlyph must be boolean";
+	if (typeof rail.glyphDirectory !== "string" || rail.glyphDirectory.trim().length === 0) {
+		return "Context Rail glyphDirectory must be nonempty";
+	}
+	for (const role of CONTEXT_RAIL_ROLES) {
+		const roleConfig = rail[role];
+		if (typeof roleConfig.framesFile !== "string" || roleConfig.framesFile.trim().length === 0) {
+			return `Context Rail ${role} framesFile must be nonempty`;
+		}
+		if (typeof roleConfig.meaning !== "string" || roleConfig.meaning.trim().length === 0) {
+			return `Context Rail ${role} meaning must be nonempty`;
+		}
+	}
+	if (!(CONTEXT_RAIL_MEANING_PLACEMENTS as readonly string[]).includes(String(rail.custom.meaningPlacement))) {
+		return "Invalid Context Rail meaning placement";
+	}
+	if (rail.custom.items.length !== CONTEXT_RAIL_ROLES.length) return "Context Rail custom templates must include every role";
+	const customRoles = new Set<ContextRailRole>();
+	for (const item of rail.custom.items) {
+		if (customRoles.has(item.role)) return "Context Rail custom templates may include each role once";
+		customRoles.add(item.role);
+		if ((item.template.match(/\{frame\}/g) ?? []).length !== 1) {
+			return `Context Rail ${item.role} template must contain exactly one {frame}`;
+		}
+	}
+	return undefined;
+}
+
+function inputSetting(
+	id: string,
+	label: string,
+	currentValue: string,
+	onSubmit: (value: string) => void,
+	description: string,
+): SettingItem {
+	return {
+		id,
+		label,
+		currentValue,
+		description,
+		submenu: (value, done) => {
+			const input = new Input();
+			input.setValue(value);
+			input.onSubmit = next => {
+				onSubmit(next);
+				done(next);
+			};
+			input.onEscape = () => done();
+			return {
+				render: width => input.render(width),
+				handleInput: data => input.handleInput(data),
+				invalidate: () => input.invalidate(),
+			};
+		},
+	};
+}
+
+function selectSettingItem(
+	theme: ExtensionTheme,
+	id: string,
+	label: string,
+	currentValue: string,
+	values: readonly string[],
+	description: string,
+): SettingItem {
+	return {
+		id,
+		label,
+		currentValue,
+		description,
+		submenu: (value, done) => {
+			const list = new SelectList(
+				values.map(option => ({ value: option, label: option })),
+				Math.min(Math.max(values.length, 1), 8),
+				selectListTheme(theme),
+			);
+			const selected = values.indexOf(value);
+			if (selected >= 0) list.setSelectedIndex(selected);
+			list.onSelect = item => done(item.value);
+			list.onCancel = () => done();
+			return list;
+		},
+	};
+}
+
+class PromptBorderSettingsDialog implements ExtensionRows {
+	#draft: PromptBorderConfig;
+	#items: SettingItem[] = [];
+	#settingsList: SettingsList;
+	#error = "";
+	#done: () => void;
+	#tui: { requestRender: () => void };
+	#theme: ExtensionTheme;
+	#callbacks: PromptBorderDialogCallbacks;
+
+	constructor(
+		tui: { requestRender: () => void },
+		theme: ExtensionTheme,
+		initial: PromptBorderConfig,
+		done: () => void,
+		callbacks: PromptBorderDialogCallbacks,
+	) {
+		this.#tui = tui;
+		this.#theme = theme;
+		this.#draft = structuredClone(initial);
+		this.#done = done;
+		this.#callbacks = callbacks;
+		this.#settingsList = this.createSettingsList();
+	}
+
+	private createSettingsList(): SettingsList {
+		const theme = this.#theme;
+		const selectSetting = (id: string, label: string, currentValue: string, values: readonly string[], description: string): SettingItem =>
+			selectSettingItem(theme, id, label, currentValue, values, description);
+		const items: SettingItem[] = [
+			{ id: "heading.config", label: "Config", currentValue: "", heading: true },
+			selectSetting("style", "Style", String(this.#draft.style), STYLE_NAMES, "Glyph set used to draw the prompt editor border; choose from the listed built-in styles."),
+			selectSetting("layout", "Layout", String(this.#draft.layout), LAYOUT_NAMES, "Edges to draw: full=all, bottom=sides+bottom, sides=sides only, top-bottom=no sides, default=OMP's native box layout."),
+			{ id: "heading.display", label: "Context Rail", currentValue: "", heading: true },
+			{
+				id: "rail.enabled",
+				label: "Enabled",
+				currentValue: String(this.#draft.contextRail.enabled),
+				values: ["true", "false"],
+				description: "Persistently enable Context Rail rendering. /prompt-border rail toggle changes only the current session.",
+			},
+			selectSetting("rail.placement", "Placement", this.#draft.contextRail.placement, CONTEXT_RAIL_PLACEMENTS, "Place the rail inside the prompt editor or in a separate widget above or below it."),
+			selectSetting("rail.visibility", "Visibility", this.#draft.contextRail.visibility, CONTEXT_RAIL_VISIBILITIES, "always keeps the rail shown; toggle follows the session toggle; collapse-while-typing currently looks the same as toggle in marker rendering."),
+			selectSetting("rail.mode", "Mode", this.#draft.contextRail.mode, CONTEXT_RAIL_MODES, "Marker detail: compact shows tiles plus percent; full also shows context window and meanings; custom uses one template per role."),
+			inputSetting("rail.glyphDirectory", "Glyph directory", this.#draft.contextRail.glyphDirectory, value => {
+				this.#draft.contextRail.glyphDirectory = value;
+			}, "Directory for label.txt, speculation.txt, pointer.txt, compaction.txt, and maximum.txt unless a Frames file changes. Supports fps=N, size=WxH, whitespace frames or blank-line blocks; ~ means home."),
+			selectSetting("rail.labels", "Labels", this.#draft.contextRail.labels, CONTEXT_RAIL_LABELS, "Legacy continuous-gauge percentage-label policy. Current compact/full/custom marker rendering ignores this setting."),
+			selectSetting("rail.labelPosition", "Label position", this.#draft.contextRail.labelPosition, CONTEXT_RAIL_POSITIONS, "Legacy percentage-label/art alignment. Current compact/full/custom marker rendering ignores this setting."),
+			{
+				id: "rail.showLabelGlyph",
+				label: "Show label glyph",
+				currentValue: String(this.#draft.contextRail.showLabelGlyph !== false),
+				values: ["true", "false"],
+				description: "Legacy label.txt art switch. Current compact/full/custom marker rendering ignores this setting.",
+			},
+			...CONTEXT_RAIL_ROLES.flatMap(role => {
+				const roleConfig = this.#draft.contextRail[role];
+				return [
+					{ id: `rail.${role}.heading`, label: role, currentValue: "", heading: true } satisfies SettingItem,
+					inputSetting(`rail.${role}.framesFile`, "Frames file", roleConfig.framesFile, value => {
+						roleConfig.framesFile = value;
+					}, `File joined to Glyph directory for the ${CONTEXT_RAIL_ROLE_PURPOSES[role]} marker. Default: ${DEFAULT_CONTEXT_RAIL_CONFIG[role].framesFile}. Missing/unreadable files use the theme fallback.`),
+					inputSetting(`rail.${role}.meaning`, "Meaning", roleConfig.meaning, value => {
+						roleConfig.meaning = value;
+					}, `Nonempty label for the ${CONTEXT_RAIL_ROLE_PURPOSES[role]} marker. Full mode and custom {text-meaning} use it; placement may omit it when space is unavailable.`),
+					...(role === "pointer"
+						? [
+								selectSetting(
+									"rail.pointer.visibility",
+									"Pointer visibility",
+									this.#draft.contextRail.pointer.visibility,
+									CONTEXT_RAIL_POINTERS,
+									"Current-usage marker: hidden suppresses it; auto and visible both request it in marker modes, subject to collisions and available width.",
+								),
+							]
+						: []),
+				];
+			}),
+			{ id: "heading.custom", label: "Custom", currentValue: "", heading: true },
+			selectSetting(
+				"rail.custom.meaningPlacement",
+				"Meaning placement",
+				this.#draft.contextRail.custom.meaningPlacement,
+				CONTEXT_RAIL_MEANING_PLACEMENTS,
+				"In custom mode, place expanded annotation text beside the marker or on a row above/below it; ignored in compact and full modes.",
+			),
+			...CONTEXT_RAIL_ROLES.map(role =>
+				inputSetting(`rail.custom.${role}`, `${role} template`, this.#draft.contextRail.custom.items.find(item => item.role === role)?.template ?? "", value => {
+					const item = this.#draft.contextRail.custom.items.find(candidate => candidate.role === role);
+					if (item) item.template = value;
+				}, `Custom-mode template for the ${CONTEXT_RAIL_ROLE_PURPOSES[role]} marker. Must contain {frame} exactly once. Tokens: {frame}, {text-meaning}, {percent}, {tokens}, {window}, {role}.`),
+			),
+			{ id: "heading.assets", label: "Assets", currentValue: "", heading: true },
+			{ id: "action.show-paths", label: "Show paths", currentValue: "Enter", description: "Show the active config.json and resolved Prompt Border and Context Rail asset paths." },
+			{ id: "action.initialize-prompt-assets", label: "Initialize missing Prompt Border assets", currentValue: "Enter", description: "Create only the four missing Prompt Border glyph files; existing files stay untouched. Asset fps= headers control animation; created files remain after Cancel." },
+			{ id: "action.initialize-context-assets", label: "Initialize missing Context Rail assets", currentValue: "Enter", description: "Create only missing label.txt, pointer.txt, and configured role Frames files in the draft Glyph directory; existing files stay untouched and created files remain after Cancel." },
+			{ id: "action.reload", label: "Reload from disk", currentValue: "Enter", description: "Discard draft edits and reread config.json; live settings stay unchanged until Apply." },
+			{ id: "heading.actions", label: "Actions", currentValue: "", heading: true },
+			{ id: "action.apply", label: "Apply changes", currentValue: "Enter", description: "Validate every field, atomically save config.json, and rebuild the live prompt border and Context Rail." },
+			{ id: "action.cancel", label: "Cancel", currentValue: "Enter", description: "Close without saving draft edits or changing live settings; initialized asset files remain on disk." },
+		];
+		this.#items = items;
+		return new SettingsList(
+			items,
+			Math.min(Math.max(items.length, 8), 22),
+			settingsListTheme(this.#theme),
+			(id, value) => {
+				this.applySetting(id, value);
+				this.#settingsList.setItems(this.createSettingsListItems());
+			},
+			() => this.#done(),
+			{ layout: "flat", hint: "↑↓ navigate · Enter edit · Esc cancel" },
+		);
+	}
+
+	private createSettingsListItems(): SettingItem[] {
+		this.createSettingsList();
+		return this.#items;
+	}
+
+	private applySetting(id: string, value: string): void {
+		switch (id) {
+			case "style":
+				this.#draft.style = value as BorderStyleName;
+				break;
+			case "layout":
+				this.#draft.layout = value as BorderLayoutName;
+				break;
+			case "rail.enabled":
+				this.#draft.contextRail.enabled = value === "true";
+				break;
+			case "rail.placement":
+				this.#draft.contextRail.placement = value as ContextRailPlacement;
+				break;
+			case "rail.visibility":
+				this.#draft.contextRail.visibility = value as ContextRailVisibility;
+				break;
+			case "rail.mode":
+				this.#draft.contextRail.mode = value as ContextRailMode;
+				break;
+			case "rail.glyphDirectory":
+				this.#draft.contextRail.glyphDirectory = value;
+				break;
+			case "rail.labels":
+				this.#draft.contextRail.labels = value as ContextRailLabels;
+				break;
+			case "rail.labelPosition":
+				this.#draft.contextRail.labelPosition = value as ContextRailLabelPosition;
+				break;
+			case "rail.showLabelGlyph":
+				this.#draft.contextRail.showLabelGlyph = value === "true";
+				break;
+			case "rail.pointer.visibility":
+				this.#draft.contextRail.pointer.visibility = value as ContextRailPointer;
+				break;
+			case "rail.custom.meaningPlacement":
+				this.#draft.contextRail.custom.meaningPlacement = value as ContextRailMeaningPlacement;
+				break;
+			default:
+				if (id.startsWith("rail.") && id.endsWith(".framesFile")) {
+					const role = id.split(".")[1] as ContextRailRole;
+					this.#draft.contextRail[role].framesFile = value;
+				} else if (id.startsWith("rail.") && id.endsWith(".meaning")) {
+					const role = id.split(".")[1] as ContextRailRole;
+					this.#draft.contextRail[role].meaning = value;
+				} else if (id.startsWith("rail.custom.")) {
+					const role = id.slice("rail.custom.".length) as ContextRailRole;
+					const item = this.#draft.contextRail.custom.items.find(candidate => candidate.role === role);
+					if (item) item.template = value;
+				}
+		}
+	}
+
+	private runAction(id: string): void {
+		if (id === "action.show-paths") {
+			this.#callbacks.showPaths();
+		} else if (id === "action.initialize-prompt-assets") {
+			void this.#callbacks.initializePromptAssets().then(() => this.#tui.requestRender());
+		} else if (id === "action.initialize-context-assets") {
+			void this.#callbacks.initializeContextRailAssets(this.#draft).then(() => this.#tui.requestRender());
+		} else if (id === "action.reload") {
+			void this.#callbacks.reload().then(config => {
+				this.#draft = structuredClone(config);
+				this.#settingsList.setItems(this.createSettingsListItems());
+				this.#error = "";
+				this.#tui.requestRender();
+			});
+		} else if (id === "action.apply") {
+			void this.#callbacks.apply(this.#draft).then(result => {
+				if (result.error !== undefined) {
+					this.#error = result.error;
+					this.#tui.requestRender();
+					return;
+				}
+				this.#done();
+			});
+		} else if (id === "action.cancel") {
+			this.#done();
+		}
+	}
+
+	render(width: number): readonly string[] {
+		const header = this.#theme.fg("accent", this.#theme.bold("Prompt Border Configuration"));
+		const error = this.#error.length > 0 ? this.#theme.fg("error", `Error: ${this.#error}`) : "";
+		return [header, ...(error ? [truncate(error, width)] : []), ...this.#settingsList.render(width)];
+	}
+
+	handleInput(data: string): void {
+		if (keyOf(data) === "shift+enter" || data === "\x1b[13;2~") {
+			this.runAction("action.apply");
+			return;
+		}
+		if (keyOf(data) === "enter") {
+			const selected = this.#settingsList.getSelectedItem();
+			if (selected?.id.startsWith("action.")) {
+				this.runAction(selected.id);
+				return;
+			}
+		}
+		this.#settingsList.handleInput(data);
+		this.#tui.requestRender();
+	}
+
+	invalidate(): void {
+		this.#settingsList.invalidate();
+	}
+}
 type PromptBorderLiveContext = {
 	hasUI: boolean;
 	ui: ExtensionUIContext;
@@ -1797,7 +2596,8 @@ async function rebuildPromptBorderRuntime(
 	const roleAssets = await loadContextRailRoleAssets(railConfig);
 	if (isCurrent && !isCurrent()) return;
 	activeBorder = border;
-	// Spinner frames stay persisted; OMP 19.4 exposes no extension spinner hook.
+	clearGlyphAnimations();
+	applySpinnerGlyphFrames(ctx.ui.theme, config);
 	if (activeContextRailRuntime === undefined) {
 		activeContextRailRuntime = createContextRailRuntime(
 			railConfig,
@@ -1810,18 +2610,19 @@ async function rebuildPromptBorderRuntime(
 	} else {
 		replaceContextRailConfig(activeContextRailRuntime, railConfig, roleAssets);
 	}
+	activeContextRailRuntime.requestRender = requestContextRailRender;
 	refreshContextRail(ctx);
 	mountContextRailWidget(ctx);
-	if (builtInEditorOverride) restorePromptBorderShape(ctx);
-	else applyPromptBorderShape(ctx, activeBorder);
+	if (builtInEditorOverride) uninstallPromptBorderComposer(ctx);
+	else installPromptBorderComposer(ctx);
 }
 
 function tearDownPromptBorderRuntime(ctx: PromptBorderLiveContext): void {
-	restorePromptBorderShape(ctx);
 	if (ctx.hasUI) {
 		ctx.ui.setWidget?.(CONTEXT_RAIL_WIDGET_KEY, undefined);
+		uninstallPromptBorderComposer(ctx);
 		clearPromptLoadingGlyphDebugUi(ctx);
-		// Preserve host-owned attachments; clear only this extension's temporary working-message preview.
+		restoreSpinnerGlyphFrames(ctx.ui.theme);
 	}
 	disposeContextRailRuntime();
 }
@@ -1866,19 +2667,25 @@ async function showPromptBorderStatus(
 			return {
 				render(width: number): readonly string[] {
 					return [
-						theme.fg("accent", "Prompt Border Status"),
-						...body.split("\n").map(line => truncateToWidth(line, width)),
+						theme.fg("accent", theme.bold("Prompt Border Status")),
+						...body.split("\n").map(line => truncate(line, width)),
 						"",
 						theme.fg("dim", "Enter/Esc close"),
 					];
 				},
 				handleInput(data: string): void {
-					const key = decodeKey(data, { kitty: false, backspaceIsCtrl: false });
-					if (data === "\r" || data === "\n" || key?.id === "enter" || key?.id === "escape") {
+					if (
+						keyOf(data) === "enter" ||
+						keyOf(data) === "escape" ||
+						data === "\r" ||
+						data === "\n" ||
+						data === "\x1b"
+					) {
 						closed = true;
 						done(undefined);
 					}
 				},
+				invalidate(): void {},
 			};
 		},
 		{ overlay: true },
@@ -1900,10 +2707,52 @@ function formatPromptBorderStatus(config: PromptBorderConfig, input: PromptBorde
 	].join("\n");
 }
 
+async function applyPromptBorderDraft(
+	draft: PromptBorderConfig,
+	ctx: PromptBorderLiveContext,
+	input: PromptBorderConfigPathInput,
+): Promise<PromptBorderDialogApplyResult> {
+	const validationError = validatePromptBorderDraft(draft);
+	if (validationError !== undefined) return { error: validationError };
+	const previous = activeConfig;
+	try {
+		activeConfig = await writePromptBorderConfig(draft, input);
+	} catch (error) {
+		return { error: `Could not write Prompt Border config: ${error instanceof Error ? error.message : String(error)}` };
+	}
+	if (draft.style !== previous.style) {
+		sessionStyleOverride = undefined;
+		builtInEditorOverride = false;
+	}
+	if (draft.layout !== previous.layout) {
+		sessionLayoutOverride = undefined;
+		builtInEditorOverride = false;
+	}
+	if (draft.contextRail.enabled !== previous.contextRail.enabled) sessionRailEnabledOverride = undefined;
+	if (draft.contextRail.visibility !== previous.contextRail.visibility && activeContextRailRuntime !== undefined) {
+		activeContextRailRuntime.toggledVisible = true;
+	}
+	if (ctx.hasUI) await rebuildPromptBorderRuntime(ctx, input);
+	return { config: activeConfig };
+}
+
+function openPromptBorderDialog(ctx: PromptBorderLiveContext, input: PromptBorderConfigPathInput): Promise<void> {
+	return ctx.ui.custom((ui, theme, _keybindings, done) => {
+		return new PromptBorderSettingsDialog(ui, theme, structuredClone(activeConfig), () => done(undefined), {
+			apply: draft => applyPromptBorderDraft(draft, ctx, input),
+			reload: () => readPromptBorderConfig(input),
+			showPaths: () => {
+				void showPromptBorderStatus(ctx, input);
+			},
+			initializePromptAssets: () => initializeMissingPromptBorderAssets(input, ctx),
+			initializeContextRailAssets: draft => initializeMissingContextRailAssets(draft, ctx),
+		});
+	}).then(() => undefined);
+}
 
 export default function promptBorderStyle(pi: ExtensionAPI, configPath: PromptBorderConfigPathInput = CONFIG_PATH): void {
-	registerPromptBorderShapes(pi);
 	pi.setLabel("Prompt Border Style");
+	for (const layout of LAYOUT_NAMES) pi.registerComposerShape(createPromptBorderShape(layout));
 	const rootConfig = resolveConfigPaths(configPath).root;
 	let activeLiveContext: PromptBorderLiveContext | undefined;
 	let configReloadVersion = 0;
@@ -1977,7 +2826,7 @@ export default function promptBorderStyle(pi: ExtensionAPI, configPath: PromptBo
 				sessionStyleOverride = undefined;
 				sessionLayoutOverride = undefined;
 				builtInEditorOverride = true;
-				restorePromptBorderShape(ctx);
+				ctx.ui.composer?.setShape(undefined);
 				activeBorder = { style: activeConfig.style, layout: activeConfig.layout };
 				ctx.ui.notify("Prompt border reset for this session", "info");
 				return;
@@ -2000,10 +2849,8 @@ export default function promptBorderStyle(pi: ExtensionAPI, configPath: PromptBo
 				if (action.action === "frames") {
 					ctx.ui.notify(formatAllSpinnerFrameDebugReports(activeConfig), "info");
 				} else if (action.action === "demo") {
-					ctx.ui.notify(
-						"Configured spinner frames are retained but cannot be animated through OMP 19.4's public extension API.",
-						"warning",
-					);
+					mountPromptLoadingGlyphDebugWidget(ctx, activeConfig);
+					ctx.ui.notify("Prompt loading glyph demo enabled for this session", "info");
 				} else if (action.action === "on") {
 					promptLoadingGlyphDebugEnabledSessions.add(ctx.ui.setWorkingMessage);
 					ctx.ui.setWorkingMessage(buildPromptLoadingGlyphDebugMessage(activeConfig));

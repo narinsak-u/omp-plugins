@@ -32,7 +32,7 @@ const PSTACK_MENU = [
 	{ command: "status", label: "Status", description: "Show the Activation state of this Agent Session" },
 	{ command: "setup", label: "Setup", description: "Pick models for the pstack-* model roles" },
 	...PRESET_NAMES.map(name => ({ command: `preset ${name}`, label: `Preset: ${name}`, description: `Apply the ${name} preset to the pstack-* model roles` })),
-	{ command: "doctor", label: "Doctor", description: "Check roles, panel seats, skills, Instruction Modes, display and isolation" },
+	{ command: "doctor", label: "Doctor", description: "Check roles, panel seats, skills, Instruction Modes, display, isolation and task recursion depth" },
 ];
 
 function commandCompletions(prefix: string): Array<{ value: string; label: string; description: string }> | null {

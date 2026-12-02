@@ -17,6 +17,7 @@ omp plugin install npm:@codesook/omp-ponytail
 ```
 
 Requires OMP and pi-tui `>=19.4.0`. Subagent inheritance uses the OMP 19 `ctx.agent` identity.
+From the repository, select the `ponytail` feature (opt-in): `omp plugin install 'github:seenark/omp-plugins[ponytail]'`. Requires OMP and pi-tui `>=19.4.0`.
 
 ## Mode Levels and commands
 

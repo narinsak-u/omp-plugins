@@ -1,12 +1,11 @@
 {
     "name": "@codesook/omp-prompt-border-style",
-    "version": "2.0.2",
+    "version": "3.0.0",
     "type": "module",
     "description": "Prompt input border styles for oh-my-pi",
     "license": "MIT",
     "files": [
         "src/main.ts",
-        "src/config.ts",
         "src/context-rail.ts",
         "README.md",
         "assets"
@@ -27,7 +26,7 @@
         "@oh-my-pi/pi-tui": ">=19.4.0"
     },
     "dependencies": {
-        "@codesook/omp-shared-display": "^1.0.0"
+        "@codesook/omp-shared-display": "^2.0.0"
     },
     "devDependencies": {
         "@codesook/omp-shared-display": "workspace:*",

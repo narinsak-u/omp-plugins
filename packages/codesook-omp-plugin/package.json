@@ -1,14 +1,12 @@
 {
   "name": "@codesook/omp-plugin-settings",
-  "version": "1.5.1",
+  "version": "2.0.0",
   "type": "module",
   "description": "Unified Codesook OMP plugin settings for oh-my-pi",
   "license": "MIT",
   "files": [
     "index.ts",
     "glyph-studio.ts",
-    "initialize-assets.ts",
-    "settings-metadata.ts",
     "tsconfig.json"
   ],
   "scripts": {
@@ -20,7 +18,12 @@
     ".": "./index.ts"
   },
   "dependencies": {
-    "@codesook/omp-shared-display": "^1.6.0"
+    "@codesook/omp-caveman": "^2.0.0",
+    "@codesook/omp-headroom": "^3.0.0",
+    "@codesook/omp-ponytail": "^3.0.0",
+    "@codesook/omp-prompt-border-style": "^3.0.0",
+    "@codesook/omp-rtk": "^2.0.0",
+    "@codesook/omp-shared-display": "^2.0.0"
   },
   "peerDependencies": {
     "@oh-my-pi/pi-coding-agent": ">=19.4.0",

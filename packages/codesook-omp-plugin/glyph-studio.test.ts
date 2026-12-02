@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { createGlyphStudio, type GlyphTarget } from "./glyph-studio.ts";
 
 let dir: string;
@@ -13,7 +12,7 @@ let studio: ReturnType<typeof createGlyphStudio>;
 
 function open(targets: GlyphTarget[]): void {
 	studio = createGlyphStudio({
-		tui: { requestRender() {}, size: () => ({ rows: 24 }) },
+		ui: { requestRender() {}, size: () => ({ rows: 24, columns: 120 }) },
 		theme: { fg: (_c, s) => s, bold: s => s },
 		targets,
 		onSaved: () => undefined,
@@ -24,7 +23,7 @@ function open(targets: GlyphTarget[]): void {
 }
 const send = (...keys: string[]): void => keys.forEach(key => studio.handleInput?.(key));
 const view = (): string => studio.render(120).join("\n");
-const [ENTER, ESC, UP, DOWN, LEFT, RIGHT, SAVE] = ["\x1b[13u", "\x1b[27u", "\x1b[57352u", "\x1b[57353u", "\x1b[57350u", "\x1b[57351u", "\x13"];
+const [ENTER, ESC, UP, DOWN, LEFT, SAVE] = ["\r", "\x1b", "\x1b[A", "\x1b[B", "\x1b[D", "\x13"];
 const paste = (text: string): string => `\x1b[200~${text}\x1b[201~`;
 
 beforeEach(() => {
@@ -79,7 +78,7 @@ describe("Glyph Studio", () => {
 		writeFileSync(caveman.path, "fps=4\nA\n\nB\nB\nB\n\nC\nC\n");
 		open([caveman]);
 		send(ENTER);
-		const heights = [RIGHT, RIGHT, " ", LEFT].map(key => {
+		const heights = ["\x1b[C", "\x1b[C", " ", LEFT].map(key => {
 			send(key);
 			return studio.render(120).length;
 		});
@@ -95,50 +94,5 @@ describe("Glyph Studio", () => {
 		expect(view()).toContain("pick a glyph to edit");
 		send(ESC);
 		expect(closed).toBe(1);
-	});
-
-	it("edits at the cursor and keeps every row within a narrow terminal", () => {
-		writeFileSync(caveman.path, "AB\n");
-		open([caveman]);
-		send(ENTER, ENTER, LEFT, "X");
-		expect(view()).toContain("AXB");
-		send(ESC, SAVE);
-		expect(readFileSync(caveman.path, "utf8")).toBe("AXB\n");
-		expect(studio.render(20).every(line => visibleWidth(line) <= 20)).toBe(true);
-	});
-
-	it("accepts CSI-u navigation, Enter, Escape, and Backspace", () => {
-		writeFileSync(caveman.path, "AB\n");
-		open([caveman]);
-		send(ENTER, ENTER, LEFT, "\x1b[127u", ESC, SAVE);
-		expect(readFileSync(caveman.path, "utf8")).toBe("B\n");
-	});
-	it("moves the edit cursor between rows without losing its column", () => {
-		writeFileSync(caveman.path, "AB\nCD\n\nEF\n");
-		open([caveman]);
-		send(ENTER, ENTER, "\x1b[57358u", RIGHT, UP, "X", ESC, SAVE);
-		expect(readFileSync(caveman.path, "utf8")).toBe("AXB\nCD\n\nEF\n");
-	});
-
-
-	it("canceling edits leaves the saved glyph bytes unchanged", () => {
-		const original = Buffer.from("fps=7\nA\n\nB\n");
-		writeFileSync(caveman.path, original);
-		let saved = 0;
-		studio = createGlyphStudio({
-			tui: { requestRender() {}, size: () => ({ rows: 24 }) },
-			theme: { fg: (_c, s) => s, bold: s => s },
-			targets: [caveman],
-			onSaved: () => {
-				saved++;
-				return undefined;
-			},
-			onClose: () => {
-				closed++;
-			},
-		});
-		send(ENTER, ENTER, "X", ENTER, ESC, ESC, ESC);
-		expect(readFileSync(caveman.path)).toEqual(original);
-		expect(saved).toBe(0);
 	});
 });

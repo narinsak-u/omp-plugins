@@ -1,6 +1,6 @@
 {
 	"name": "@codesook/omp-ponytail",
-	"version": "2.0.1",
+	"version": "3.0.0",
 	"type": "module",
 	"description": "Ponytail mode and Shared Display producer for oh-my-pi",
 	"license": "MIT",
@@ -17,12 +17,10 @@
 		"pack:check": "bun ../../scripts/check-package-files.ts"
 	},
 	"exports": {
-		".": "./src/index.ts",
-		"./config": "./src/config.ts",
-		"./types": "./src/types.ts"
+		".": "./src/index.ts"
 	},
 	"dependencies": {
-		"@codesook/omp-shared-display": "^1.5.0"
+		"@codesook/omp-shared-display": "^2.0.0"
 	},
 	"peerDependencies": {
 		"@oh-my-pi/pi-coding-agent": ">=19.4.0",

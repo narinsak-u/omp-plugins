@@ -35,11 +35,12 @@ function runScenario(scenario: string): void {
 		writeFileSync(CODESOOK_OMP_CONFIG_PATH, global);
 		const input = { version: 1, display: { codegraph: { visibility: "always" } }, behavior: { beads: { policy: "off" } }, custom: { keep: true } };
 		if (scenario !== "cancel" && scenario !== "help") { mkdirSync(path.dirname(config)); writeFileSync(config, JSON.stringify(input)); }
+		if (scenario.startsWith("autocomplete")) { mkdirSync(path.dirname(database)); writeFileSync(database, "existing graph"); }
 		const before = existsSync(config) ? readFileSync(config) : undefined;
 		const nativeStartup = path.join(process.env.XDG_CONFIG_HOME, "native-startup");
 		let command, commandName, policyStatus, choice;
 		const notifications = [], hooks = new Map();
-		const context = { cwd: project, mode: scenario === "help" ? "rpc" : "tui", hasUI: scenario !== "help", ui: {
+		const context = { cwd: project, hasUI: scenario !== "help", ui: {
 			select: async () => choice, setStatus: (_key, text) => { policyStatus = text; },
 			notify: (text, level) => notifications.push({ text, level }),
 		} };
@@ -51,12 +52,43 @@ function runScenario(scenario: string): void {
 				return { code: 0, stderr: "", stdout: JSON.stringify({ initialized: existsSync(database), projectPath: project, indexPath: path.dirname(database), index: { state: "complete" } }) };
 			},
 		});
-		if (scenario === "completions") {
-			const choices = command.getArgumentCompletions("");
-			assert.deepEqual(choices.map(item => item.value), ["status", "init", "auto", "off"]);
-			assert.deepEqual(command.getArgumentCompletions("st").map(item => item.value), ["status"]);
-			assert.deepEqual(command.getArgumentCompletions("off").map(item => item.value), []);
-			assert.equal(existsSync(nativeStartup), false, "Completions must not inspect or execute commands");
+		if (scenario.startsWith("autocomplete")) {
+			const completions = prefix => command.getArgumentCompletions(prefix).map(item => item.value);
+			let submissions = 0, submitted;
+			const operation = scenario.endsWith("-off") ? "off" : "status";
+			const completed = scenario === "autocomplete-spaced-off" ? "/codegraph   OFF  " : "/codegraph " + operation;
+			for (const name of ["off", "OFF", "status"]) writeFileSync(path.join(project, name), "completion decoy");
+			const submit = text => {
+				submissions++;
+				assert.equal(text, completed.trim());
+				submitted = command.handler(text.slice("/codegraph ".length), context);
+			};
+			const untouched = () => {
+				assert.equal(submissions, 0); assert.deepEqual(notifications, []); assert.equal(policyStatus, undefined);
+				assert.equal(existsSync(nativeStartup), false, "Autocomplete must not inspect or execute commands");
+				assert.deepEqual(readFileSync(config), before); assert.equal(readFileSync(database, "utf8"), "existing graph");
+			};
+			if (scenario === "autocomplete-complete" || scenario === "autocomplete-manual-off" || scenario === "autocomplete-spaced-off") {
+				assert.deepEqual(completions(completed.slice("/codegraph ".length)), [], "A complete command must offer no further completion");
+				untouched();
+			} else {
+				assert.deepEqual(completions("").sort(), ["auto", "init", "off", "status"]);
+				untouched();
+				const prefix = operation === "off" ? "of" : "st";
+				assert.deepEqual(completions(prefix), [operation], "Argument prefix must filter to the chosen operation");
+				untouched();
+			}
+			submit(completed.trim()); await submitted;
+			if (operation === "off") {
+				assert.deepEqual(JSON.parse(readFileSync(config)), { ...input, behavior: { ...input.behavior, codegraph: { policy: "off" } } });
+				assert.equal(policyStatus, "CodeGraph: suppressed");
+			} else {
+				assert.equal(policyStatus, "CodeGraph: ready");
+				assert.ok(notifications.at(-1).text.includes(project)); assert.ok(notifications.at(-1).text.includes("CodeGraph: ready"));
+				assert.deepEqual(readFileSync(config), before);
+			}
+			assert.equal(submissions, 1); assert.equal(readFileSync(database, "utf8"), "existing graph");
+			for (const name of ["off", "OFF", "status"]) assert.equal(readFileSync(path.join(project, name), "utf8"), "completion decoy");
 		} else if (scenario === "cancel" || scenario === "help") {
 			await command.handler("", context);
 			assert.equal(existsSync(config), false); assert.equal(existsSync(database), false);
@@ -91,4 +123,8 @@ test("root cancellation leaves policy and native project data untouched", () => 
 test("non-UI root offers explicit help without inspection or writes", () => runScenario("help"));
 test("root guidance choices preserve unrelated policy and global inputs", () => runScenario("policy"));
 test("root initialization and explicit commands expose usable graph and preserve policy", () => runScenario("init"));
-test("public command completions expose useful actions and filter prefixes without side effects", () => runScenario("completions"));
+test("argument completions list every operation and filter by prefix before one submit executes it", () => runScenario("autocomplete"));
+test("a manually typed status offers no completion and executes on one submit", () => runScenario("autocomplete-complete"));
+test("a manually typed off offers no completion and changes project policy on one submit", () => runScenario("autocomplete-manual-off"));
+test("a prefix-completed off changes project policy on one submit", () => runScenario("autocomplete-tab-off"));
+test("casing and trailing whitespace preserve one-submit off with matching files", () => runScenario("autocomplete-spaced-off"));

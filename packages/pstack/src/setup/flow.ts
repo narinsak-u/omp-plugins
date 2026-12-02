@@ -84,7 +84,7 @@ async function save(ctx: SetupContext, deps: SetupDeps, notify: SetupNotify, cho
 
 	// Roles that already match need no model call: a rerun costs nothing.
 	const before = snapshot(deps.settings);
-	if (!sameConfig(before, targetSnapshot(before, assignment, before.isolation))) {
+	if (!sameConfig(before, targetSnapshot(before, assignment, before.isolation, before.recursionDepth))) {
 		const specs = Object.values(assignment).filter((spec): spec is string => spec !== undefined).map(stripThinking);
 		notify("info", `Probing ${new Set(specs).size} model(s) with one turn each.`);
 		const failures = await probeAll(specs, deps.probe);
@@ -103,7 +103,16 @@ async function save(ctx: SetupContext, deps: SetupDeps, notify: SetupNotify, cho
 		);
 	}
 
-	const result = await saveAssignment(deps.settings, assignment, isolation);
+	let recursionDepth = deps.settings.taskRecursionDepth();
+	if (recursionDepth === 0 || recursionDepth === 1) {
+		const raise = await ctx.ui.confirm(
+			"Raise OMP task recursion depth to 2?",
+			`task.maxRecursionDepth is ${recursionDepth}, so task agents cannot start their own subagents. pstack autopilot PR owners and show-me-your-work reviews need one more level. Raising it to 2 lets task agents start one more level of subagents. Decline to keep your current setting.`,
+		);
+		if (raise) recursionDepth = 2;
+	}
+
+	const result = await saveAssignment(deps.settings, assignment, isolation, recursionDepth);
 	if (result.ok) {
 		notify("info", result.changed ? "pstack model roles saved and read back." : "pstack model roles already match; nothing changed.");
 	} else {

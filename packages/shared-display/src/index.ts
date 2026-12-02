@@ -21,11 +21,12 @@ import {
 	updateCodesookOmpSection,
 } from "./config-store.ts";
 
+import { Input, SettingsList, settingsListTheme, type SettingItem } from "./widgets.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ExtensionAPI, ExtensionContext, ExtensionRows, ExtensionUiHost } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionRows, ExtensionTheme } from "@oh-my-pi/pi-coding-agent";
 import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import {
 	CHANNEL,
@@ -378,7 +379,7 @@ export function selectFrame(
 
 function fitDisplayRow(row: string, width: number): string {
 	if (width <= 0) return "";
-	const clipped = truncate(row, width, "");
+	const clipped = truncate(row, width, "", false);
 	return `${" ".repeat(Math.max(0, width - visibleWidth(clipped)))}${clipped}`;
 }
 
@@ -442,7 +443,35 @@ export function composeDisplayRows(
 
 export const composeFrames = composeDisplayRows;
 
-type HostContext = ExtensionContext;
+type WidgetComponent = {
+	render(width: number): readonly string[];
+	dispose?(): void;
+	invalidate?(): void;
+};
+type WidgetTui = { requestRender(): void };
+type HostContext = {
+	hasUI: boolean;
+	ui: {
+		readonly theme?: unknown;
+		setWidget(
+			key: string,
+			content: ((tui: WidgetTui) => WidgetComponent) | undefined,
+			options?: { placement?: string },
+		): void;
+		notify(message: string, level?: string): void;
+		custom?: <T>(
+			factory: (
+				tui: unknown,
+				theme: ExtensionTheme,
+				keybindings: unknown,
+				done: (result: T) => void,
+			) => ExtensionRows | Promise<ExtensionRows>,
+			options?: unknown,
+		) => Promise<T>;
+	};
+	setInterval(callback: (...args: unknown[]) => void, ms?: number): unknown;
+	clearTimer(timer: unknown): void;
+};
 
 export type SharedDisplayExtensionOptions = {
 	configPath?: string;
@@ -462,10 +491,10 @@ type HostRuntime = {
 	revisions: Map<DisplaySource, number>;
 	active: boolean;
 	animationOriginMs?: number;
-	timer?: Timer;
+	timer?: unknown;
 	timerFps?: number;
-	component?: ExtensionRows;
-	ui?: ExtensionUiHost;
+	component?: WidgetComponent;
+	tui?: WidgetTui;
 	mounted: boolean;
 	mountedPlacement?: SharedDisplayPlacement;
 };
@@ -474,7 +503,7 @@ function monotonicNow(): number {
 	return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
 }
 
-type ThemeLike = { depth: string; hex(color: string): string };
+type ThemeLike = { getColorHex(color: string): string; getBgHex(color: string): string };
 const POWERLINE_THEME_COLORS = [
 	"statusLineModel",
 	"statusLinePath",
@@ -488,11 +517,10 @@ const HEX = /^#[0-9a-f]{6}$/iu;
 /** Theme palette from the active OMP status-line colors; undefined when the theme does not resolve true colors. */
 function resolveThemePalette(runtime: HostRuntime): ResolvedPalette | undefined {
 	const theme = runtime.ctx?.ui.theme as Partial<ThemeLike> | undefined;
-	if (theme?.depth !== "truecolor" || typeof theme.hex !== "function") return undefined;
-	const hex = theme.hex;
+	if (typeof theme?.getColorHex !== "function" || typeof theme.getBgHex !== "function") return undefined;
 	try {
-		const hexes = POWERLINE_THEME_COLORS.map(color => hex(color)).filter(value => HEX.test(value));
-		const fg = hex("statusLineBg");
+		const hexes = POWERLINE_THEME_COLORS.map(color => theme.getColorHex!(color)).filter(hex => HEX.test(hex));
+		const fg = theme.getBgHex("statusLineBg");
 		return hexes.length > 0 && HEX.test(fg) ? { segments: hexes.map(bg => ({ bg, fg })), text: hexes } : undefined;
 	} catch {
 		return undefined;
@@ -550,22 +578,22 @@ function stopAnimationTimer(runtime: HostRuntime): void {
 function ensureAnimationTimer(runtime: HostRuntime): void {
 	const ctx = runtime.ctx;
 	const fps = fastestFps(runtime);
-	if (ctx === undefined || runtime.component === undefined || runtime.ui === undefined || fps === undefined) {
+	if (ctx === undefined || runtime.component === undefined || runtime.tui === undefined || fps === undefined) {
 		stopAnimationTimer(runtime);
 		return;
 	}
 	if (runtime.timer !== undefined && runtime.timerFps === fps) return;
 	stopAnimationTimer(runtime);
 	const component = runtime.component;
-	const ui = runtime.ui;
+	const tui = runtime.tui;
 	runtime.timer = ctx.setInterval(
 		() => {
-			if (runtime.component !== component || runtime.ui !== ui) return;
+			if (runtime.component !== component || runtime.tui !== tui) return;
 			if (!hasVisibleSnapshot(runtime)) {
 				syncWidget(runtime);
 				return;
 			}
-			ui.requestRender();
+			tui.requestRender();
 		},
 		Math.max(1, Math.round(1000 / fps)),
 	);
@@ -573,14 +601,16 @@ function ensureAnimationTimer(runtime: HostRuntime): void {
 }
 
 function requestRender(runtime: HostRuntime): void {
-	runtime.ui?.requestRender();
+	if (runtime.component !== undefined && runtime.tui !== undefined) {
+		runtime.tui.requestRender();
+	}
 }
 
 function clearWidget(runtime: HostRuntime): void {
 	stopAnimationTimer(runtime);
 	if (runtime.ctx?.hasUI && runtime.mounted) runtime.ctx.ui.setWidget(WIDGET_KEY, undefined);
 	runtime.component = undefined;
-	runtime.ui = undefined;
+	runtime.tui = undefined;
 	runtime.mounted = false;
 	runtime.mountedPlacement = undefined;
 }
@@ -598,15 +628,15 @@ function syncWidget(runtime: HostRuntime): void {
 	if (!runtime.mounted) {
 		ctx.ui.setWidget(
 			WIDGET_KEY,
-			ui => {
-				const component: ExtensionRows = {
+			tui => {
+				const component: WidgetComponent = {
 					dispose() {
 						if (runtime.component === component) {
-							stopAnimationTimer(runtime);
 							runtime.component = undefined;
-							runtime.ui = undefined;
+							runtime.tui = undefined;
 						}
 					},
+					invalidate() {},
 					render(width: number): readonly string[] {
 						return composeDisplayRows(configuredSnapshots(runtime), {
 							layout: runtime.config.layout,
@@ -623,7 +653,7 @@ function syncWidget(runtime: HostRuntime): void {
 					},
 				};
 				runtime.component = component;
-				runtime.ui = ui;
+				runtime.tui = tui;
 				ensureAnimationTimer(runtime);
 				return component;
 			},
@@ -747,15 +777,17 @@ function parseOrderInput(value: string): DisplaySource[] {
 	return [...new Set(value.split(",").map(item => item.trim()).filter(isDisplaySource))];
 }
 
-type SettingItem = {
-	id: string;
-	label: string;
-	currentValue: string;
-	values?: readonly string[];
-	changed?: boolean;
-	description?: string;
-	heading?: boolean;
-};
+function inputSubmenu(
+	currentValue: string,
+	done: (value?: string) => void,
+): ExtensionRows {
+	const input = new Input();
+	input.prompt = "> ";
+	input.setValue(currentValue);
+	input.onSubmit = value => done(value);
+	input.onEscape = () => done(undefined);
+	return input;
+}
 
 export function sharedDisplaySettingsItems(
 	draft: SharedDisplayConfig,
@@ -801,9 +833,10 @@ export function sharedDisplaySettingsItems(
 			id: "order",
 			label: "Source order",
 			currentValue: draft.order.join(", "),
+			submenu: (current, done) => inputSubmenu(current, done),
 			changed: draft.order.join(",") !== DEFAULT_SHARED_DISPLAY_CONFIG.order.join(","),
 			description:
-				"Comma-separated source order: ponytail, caveman, headroom, rtk, codegraph, beads, pstack, process-monitor. Unknown names and duplicates are discarded. Omitted sources are appended; integration visibility controls whether they appear.",
+				"Comma-separated source order: ponytail, caveman, headroom, rtk, codegraph, beads, pstack. Unknown names and duplicates are discarded. Omitted sources are appended; integration visibility controls whether they appear.",
 		},
 		{
 			id: "widgetPlacement",
@@ -817,6 +850,7 @@ export function sharedDisplaySettingsItems(
 			id: "horizontalSeparator",
 			label: "Horizontal separator",
 			currentValue: draft.horizontalSeparator,
+			submenu: (current, done) => inputSubmenu(current, done),
 			description:
 				"Text inserted between sources in horizontal layout. Must be one line; an empty string is allowed.",
 		},
@@ -824,6 +858,7 @@ export function sharedDisplaySettingsItems(
 			id: "verticalGapRows",
 			label: "Vertical gap rows",
 			currentValue: String(draft.verticalGapRows),
+			submenu: (current, done) => inputSubmenu(current, done),
 			description:
 				"Blank rows inserted between sources in vertical layout. Enter an integer from 0 through 10.",
 		},
@@ -901,46 +936,78 @@ function applySharedDisplayRuntime(runtime: HostRuntime, next: SharedDisplayConf
 }
 
 export async function openSharedDisplayConfigDialog(runtime: HostRuntime, context: HostContext): Promise<void> {
-	if (!context.hasUI) {
-		context.ui.notify("Shared Display configuration requires an interactive UI.", "warning");
+	if (!context.hasUI || context.ui.custom === undefined) {
+		context.ui.notify("Shared Display configuration requires the interactive TUI.", "warning");
 		return;
 	}
 	let draft = cloneSharedDisplayConfig(loadSharedDisplayConfig(runtime.configPath));
 	let error: string | undefined;
-	while (true) {
-		const items = sharedDisplaySettingsItems(draft).filter(item => !item.heading);
-		const options = items.map(item => ({
-			label: `${item.label}: ${item.currentValue}`,
-			description: item.description,
-		}));
-		const choice = await context.ui.select(error ?? "Shared Display", options);
-		error = undefined;
-		const item = items[options.findIndex(option => option.label === choice)];
-		if (item === undefined || item.id === "cancel") return;
-		if (item.id === "show-paths") {
-			context.ui.notify(`Config: ${runtime.configPath}`, "info");
-		} else if (item.id === "reload") {
-			draft = cloneSharedDisplayConfig(loadSharedDisplayConfig(runtime.configPath));
-		} else if (item.id === "apply") {
-			const errors = validateSharedDisplayConfig(draft);
-			if (errors.length > 0) {
-				error = `Error: ${errors.join("; ")}`;
-				continue;
-			}
-			try {
-				writeSharedDisplayConfig(draft, runtime.configPath);
-				applySharedDisplayRuntime(runtime, draft);
-				return;
-			} catch (applyError) {
-				error = `Error: ${applyError instanceof Error ? applyError.message : String(applyError)}`;
-			}
-		} else {
-			const value = item.values
-				? await context.ui.select(item.label, [...item.values], { initialIndex: item.values.indexOf(item.currentValue) })
-				: await context.ui.editor(item.label, item.currentValue);
-			if (value !== undefined) updateSharedDisplayDraft(draft, item.id, value);
-		}
-	}
+	await context.ui.custom<void>((_tui, theme, _keybindings, done) => {
+		let list: SettingsList;
+		const finish = (): void => done(undefined);
+		const refresh = (): void => list.setItems(sharedDisplaySettingsItems(draft));
+		const component: ExtensionRows = {
+			render(width: number): readonly string[] {
+				const rows = [...list.render(width)];
+				if (error !== undefined) rows.push(`Error: ${error}`);
+				rows.push("Enter edit/action  Esc cancel");
+				return rows;
+			},
+			handleInput(data: string): void {
+				if (data === "\n" || data === "\r") {
+					const id = list.getSelectedItem()?.id;
+					if (id === "show-paths") {
+						context.ui.notify(
+							`Config: ${runtime.configPath}`,
+							"info",
+						);
+						return;
+					}
+					if (id === "reload") {
+						draft = cloneSharedDisplayConfig(loadSharedDisplayConfig(runtime.configPath));
+						error = undefined;
+						refresh();
+						return;
+					}
+					if (id === "cancel") {
+						finish();
+						return;
+					}
+					if (id === "apply") {
+						const errors = validateSharedDisplayConfig(draft);
+						if (errors.length > 0) {
+							error = errors.join("; ");
+							return;
+						}
+						try {
+							writeSharedDisplayConfig(draft, runtime.configPath);
+							applySharedDisplayRuntime(runtime, draft);
+							finish();
+						} catch (applyError) {
+							error = applyError instanceof Error ? applyError.message : String(applyError);
+						}
+						return;
+					}
+				}
+				list.handleInput(data);
+			},
+			dispose(): void {
+				list.dispose();
+			},
+		};
+		list = new SettingsList(
+			sharedDisplaySettingsItems(draft),
+			Math.min(18, sharedDisplaySettingsItems(draft).length),
+			settingsListTheme(theme),
+			(id, value) => {
+				updateSharedDisplayDraft(draft, id, value);
+				refresh();
+			},
+			finish,
+			{ layout: "flat", hint: "Up/Down navigate · Enter edit · Esc cancel" },
+		);
+		return component;
+	});
 }
 
 export default function sharedDisplayExtension(pi: ExtensionAPI, options: HostOptions = {}): void {

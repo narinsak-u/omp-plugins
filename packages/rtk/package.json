@@ -1,6 +1,6 @@
 {
 	"name": "@codesook/omp-rtk",
-	"version": "1.1.1",
+	"version": "2.0.0",
 	"type": "module",
 	"description": "RTK shell output rewriting and RTK Savings display for oh-my-pi",
 	"license": "MIT",
@@ -11,7 +11,7 @@
 		"pack:check": "bun ../../scripts/check-package-files.ts"
 	},
 	"exports": { ".": "./src/index.ts", "./config": "./src/config.ts" },
-	"dependencies": { "@codesook/omp-shared-display": "^1.2.0" },
+	"dependencies": { "@codesook/omp-shared-display": "^2.0.0" },
 	"peerDependencies": {
 		"@oh-my-pi/pi-coding-agent": ">=19.4.0",
 		"@oh-my-pi/pi-tui": ">=19.4.0"

@@ -1,4 +1,3 @@
-import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
 import type {
 	BeforeAgentStartEvent,
 	BeforeAgentStartEventResult,
@@ -8,6 +7,7 @@ import type {
 import { CODESOOK_OMP_CONFIG_CHANGED } from "@codesook/omp-shared-display/config-store";
 import { connectSharedDisplay } from "@codesook/omp-shared-display/client";
 import { onInstructionModeSuspension } from "@codesook/omp-shared-display/instruction-mode";
+import { keyOf } from "@codesook/omp-shared-display/tui";
 import { loadCavemanConfig, normalizeCavemanRootConfig } from "./config.ts";
 import {
 	loadCavemanSequence,
@@ -89,6 +89,11 @@ function hasSessionModeEntry(entries: readonly unknown[]): boolean {
 	return false;
 }
 
+// `ctx.agent` exists from OMP 18.3.2; older hosts report undefined and skip subagent inheritance.
+function agentIdentity(ctx: ExtensionContext): { id: string; parentId?: string } | undefined {
+	if (!("agent" in ctx) || !isRecord(ctx.agent) || typeof ctx.agent.id !== "string") return undefined;
+	return { id: ctx.agent.id, parentId: typeof ctx.agent.parentId === "string" ? ctx.agent.parentId : undefined };
+}
 
 function reportInfo(pi: ExtensionAPI, ctx: ExtensionContext, message: string): void {
 	if (ctx.hasUI) {
@@ -155,8 +160,8 @@ async function showCavemanStatus(
 				];
 			},
 			handleInput(data: string): void {
-				const key = decodeKey(data, { kitty: true, backspaceIsCtrl: false })?.id;
-				if (key === "enter" || key === "escape") done(undefined);
+				const key = keyOf(data);
+				if (key === "enter" || key === "escape" || data === "\n") done(undefined);
 			},
 			invalidate(): void {},
 		}),
@@ -268,15 +273,17 @@ export default function cavemanExtension(pi: ExtensionAPI, options: CavemanExten
 		const entries = ctx.sessionManager.getBranch();
 		sessionModeExplicit = hasSessionModeEntry(entries);
 		mode = resolveCavemanSessionMode(entries, config.defaultMode);
-		const agent = ctx.agent;
-		const parentMode = inheritFromParent && !sessionModeExplicit && agent.parentId ? agentModes.get(agent.parentId)?.() : undefined;
+		const agent = agentIdentity(ctx);
+		const parentMode = inheritFromParent && !sessionModeExplicit && agent?.parentId ? agentModes.get(agent.parentId)?.() : undefined;
 		if (parentMode !== undefined) {
 			sessionModeExplicit = true;
 			mode = parentMode;
 			pi.appendEntry("caveman-mode", { mode });
 		}
-		agentModes.set(agent.id, currentMode);
-		agentId = agent.id;
+		if (agent) {
+			agentModes.set(agent.id, currentMode);
+			agentId = agent.id;
+		}
 		active = false;
 		await syncDisplay(ctx);
 	};

@@ -52,6 +52,7 @@ const USER_CONFIG: ConfigSnapshot = {
 	roles: { default: "anthropic/claude-opus-5-5:high", commit: "anthropic/claude-haiku-4-5", vision: "openai-codex/gpt-6-mini", tiny: "anthropic/claude-haiku-4-5", advisor: OPUS },
 	chains: { default: ["openai-codex/gpt-6-sol"] },
 	isolation: false,
+	recursionDepth: 2,
 };
 
 const seatsOf = (assignment: Record<string, string | undefined>) => PANEL_ROLES.map(role => assignment[role.id]);
@@ -71,6 +72,7 @@ function fakeSettings(initial: ConfigSnapshot = USER_CONFIG) {
 		modelRoles: () => ({ ...state.roles }),
 		fallbackChains: () => structuredClone(state.chains),
 		taskIsolation: () => state.isolation,
+		taskRecursionDepth: () => state.recursionDepth,
 		setModelRole: (role, value) => {
 			writes.push(role);
 			if (value === undefined) delete state.roles[role];
@@ -84,6 +86,10 @@ function fakeSettings(initial: ConfigSnapshot = USER_CONFIG) {
 		setTaskIsolation: enabled => {
 			writes.push("task.isolation.enabled");
 			state.isolation = enabled;
+		},
+		setTaskRecursionDepth: depth => {
+			writes.push("task.maxRecursionDepth");
+			state.recursionDepth = depth;
 		},
 		commit: async () => hooks.afterCommit?.(state),
 	};
@@ -624,6 +630,40 @@ describe("task isolation", () => {
 		await cancelled.run();
 		expect(failed.confirmed).toEqual([]);
 		expect(cancelled.confirmed).toEqual([]);
+	});
+});
+
+describe("task recursion depth", () => {
+	const shallow = (recursionDepth: number) => fakeSettings({ ...USER_CONFIG, isolation: true, recursionDepth });
+
+	it("raises depth 1 to 2 only after explicit confirmation", async () => {
+		const declined = createHarness({ settings: shallow(1), answers: ["claude-only", SAVE], confirms: [false] });
+		await declined.run();
+		expect(declined.state.recursionDepth).toBe(1);
+		expect(declined.writes).not.toContain("task.maxRecursionDepth");
+		const accepted = createHarness({ settings: shallow(1), answers: ["claude-only", SAVE], confirms: [true] });
+		await accepted.run();
+		expect(accepted.state.recursionDepth).toBe(2);
+	});
+
+	it("does not ask when depth is already 2 or unlimited", async () => {
+		for (const depth of [2, -1]) {
+			const h = createHarness({ settings: shallow(depth), answers: ["claude-only", SAVE] });
+			await h.run();
+			expect(h.confirmed).toEqual([]);
+			expect(h.state.recursionDepth).toBe(depth);
+		}
+	});
+
+	it("restores the depth when the read-back differs", async () => {
+		const fake = shallow(1);
+		fake.hooks.afterCommit = state => {
+			if (state.recursionDepth === 2) state.recursionDepth = 1;
+		};
+		const h = createHarness({ settings: fake, answers: ["claude-only", SAVE, CANCEL], confirms: [true] });
+		await h.run();
+		expect(h.state.recursionDepth).toBe(1);
+		expect(h.notices.some(notice => notice.level === "error")).toBe(true);
 	});
 });
 

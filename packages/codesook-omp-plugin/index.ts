@@ -2,7 +2,14 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext, ExtensionRows } from "@oh-my-pi/pi-coding-agent";
-import { truncate, wrap } from "@oh-my-pi/pi-tui/text/width";
+import { keyOf } from "@codesook/omp-shared-display/tui";
+import {
+	Input,
+	ScrollView,
+	SettingsList,
+	settingsListTheme,
+	type SettingItem,
+} from "@codesook/omp-shared-display/widgets";
 import {
 	defaultCodesookOmpConfig,
 	CODESOOK_OMP_CONFIG_CHANGED,
@@ -13,6 +20,7 @@ import {
 	type CodesookOmpConfig,
 	type CodesookOmpConfigReadResult,
 } from "@codesook/omp-shared-display/config-store";
+import { parseFrameSequenceAsset } from "@codesook/omp-shared-display/client";
 import {
 	integrationConfigErrors,
 	prepareProjectIntegrationSettings,
@@ -33,24 +41,46 @@ import {
 	type SharedDisplayPlacement,
 } from "@codesook/omp-shared-display";
 import {
-	BORDER_LAYOUTS,
-	BORDER_STYLES,
 	CAVEMAN_ACTIVE_MODES,
 	CAVEMAN_MODES,
-	CONTEXT_RAIL_ROLES,
-	DISPLAY_STATES,
-	PONYTAIL_MODES,
-	PONYTAIL_RUNTIME_MODES,
-	getGlyphTextPath,
-	isBorderLayoutName,
-	isBorderStyleName,
-	normalizeLegacySettingsCaveman,
-	normalizeSettingsFeatures,
-	validateSettingsFeatures,
-	type BorderLayoutName,
-	type BorderStyleName,
+	PACKAGE_ASSET_DIRECTORY,
+	normalizeCavemanConfig,
+	normalizeLegacyCavemanConfig,
+	validateCavemanConfig,
 	type CavemanConfig,
 	type CavemanMode,
+} from "@codesook/omp-caveman";
+import {
+	PACKAGE_ASSET_DIRECTORY as PONYTAIL_ASSET_DIRECTORY,
+	PONYTAIL_MODES,
+	PONYTAIL_RUNTIME_MODES,
+	normalizePonytailConfig,
+	validatePonytailConfig,
+	type PonytailConfig,
+} from "@codesook/omp-ponytail";
+import {
+	normalizeHeadroomConfig,
+	type HeadroomConfig,
+} from "@codesook/omp-headroom/config";
+import { HEADROOM_PROXY_TOKEN_FILE } from "@codesook/omp-headroom/client";
+import { DEFAULT_GLYPHS, DISPLAY_STATES, resolveThemeGlyph } from "@codesook/omp-headroom/display";
+import { normalizeRtkConfig, type RtkConfig } from "@codesook/omp-rtk/config";
+import {
+	DEFAULT_LEFT_GLYPH_TEXT,
+	DEFAULT_LEFT_GLYPH_TEXT_PATH,
+	DEFAULT_RIGHT_GLYPH_TEXT_PATH,
+	DEFAULT_STATUS_SPINNER_GLYPH_TEXT_PATH,
+	DEFAULT_ACTIVITY_SPINNER_GLYPH_TEXT_PATH,
+	borderStyles,
+	isBorderLayoutName,
+	isBorderStyleName,
+	normalizePromptBorderConfig,
+	type BorderLayoutName,
+	type BorderStyleName,
+	getGlyphTextPath,
+} from "@codesook/omp-prompt-border-style/src/main.ts";
+import {
+	CONTEXT_RAIL_ROLES,
 	type ContextRailConfig,
 	type ContextRailLabelPosition,
 	type ContextRailLabels,
@@ -59,11 +89,8 @@ import {
 	type ContextRailPlacement,
 	type ContextRailPointer,
 	type ContextRailVisibility,
-	type HeadroomConfig,
-	type PonytailConfig,
-	type RtkConfig,
-} from "./settings-metadata.ts";
-import type { GlyphTarget } from "./glyph-studio.ts";
+} from "@codesook/omp-prompt-border-style/src/context-rail.ts";
+import { openGlyphStudio, type GlyphTarget } from "./glyph-studio.ts";
 
 const LEGACY_SHARED_DISPLAY_CONFIG_PATH = path.join(
 	os.homedir(),
@@ -324,33 +351,22 @@ export function parsePluginList(raw: unknown): PluginPresence {
 	};
 }
 
-/** Match Shift+Enter from CSI-u, legacy modifyOtherKeys and older terminals. */
+/** Match both Kitty and legacy terminal encodings for Shift+Enter. */
 export function isShiftEnter(data: string): boolean {
-	return data === "\u001b[13;2u" || data === "\u001b[13;2~" || data === "\u001b[27;2;13~";
+	return (
+		keyOf(data) === "shift+enter" ||
+		data === "\u001b[13;2u" ||
+		data === "\u001b[13;2~" ||
+		data === "\u001b[27;2;13~"
+	);
 }
 
 function isEnter(data: string): boolean {
-	return data === "\r" || data === "\n" || data === "\u001b[13u";
+	return keyOf(data) === "enter" || data === "\r" || data === "\n";
 }
 
 function isEscape(data: string): boolean {
-	return data === "\u001b" || data === "\u001b[27u";
-}
-
-function isUp(data: string): boolean {
-	return data === "\u001b[A" || data === "\u001bOA" || data === "\u001b[57352u";
-}
-
-function isDown(data: string): boolean {
-	return data === "\u001b[B" || data === "\u001bOB" || data === "\u001b[57353u";
-}
-
-function isLeft(data: string): boolean {
-	return data === "\u001b[D" || data === "\u001bOD" || data === "\u001b[57350u";
-}
-
-function isRight(data: string): boolean {
-	return data === "\u001b[C" || data === "\u001bOC" || data === "\u001b[57351u";
+	return keyOf(data) === "escape";
 }
 
 function featureEnabled(presence: PluginPresence, feature: ProjectFeature): boolean {
@@ -376,27 +392,90 @@ function createDraft(raw: unknown, legacy: LegacySources = {}): UnifiedSettingsD
 	const sharedRaw = mergeRecords(legacyShared, display.sharedDisplay);
 	const sharedDisplay = normalizeSharedDisplayConfig(sharedRaw);
 
-	const features = normalizeSettingsFeatures(raw, legacy);
+	const legacyCaveman =
+		display.caveman === undefined || behavior.caveman === undefined ? asRecord(legacy.caveman) : {};
+	const rootCavemanDisplay = asRecord(display.caveman);
+	const rootCavemanBehavior = asRecord(behavior.caveman);
+	const cavemanDisplay = isRecord(rootCavemanDisplay.display) ? rootCavemanDisplay.display : rootCavemanDisplay;
+	const caveman = normalizeCavemanConfig({
+		...legacyCaveman,
+		...rootCavemanDisplay,
+		...rootCavemanBehavior,
+		nativeVisible: rootCavemanDisplay.nativeVisible ?? legacyCaveman.nativeVisible,
+		display: display.caveman === undefined ? legacyCaveman.display ?? cavemanDisplay : cavemanDisplay,
+	});
+	const rootPonytailDisplay = asRecord(display.ponytail);
+	const rootPonytailBehavior = asRecord(behavior.ponytail);
+	const ponytail = normalizePonytailConfig({
+		...rootPonytailBehavior,
+		nativeVisible: rootPonytailDisplay.nativeVisible,
+		display: rootPonytailDisplay,
+	});
+
+	const legacyHeadroom =
+		behavior.headroom === undefined || display.headroom === undefined ? asRecord(legacy.headroom) : {};
+	const rootHeadroomDisplay = asRecord(display.headroom);
+	const rootHeadroomBehavior = asRecord(behavior.headroom);
+	const headroomDisplay =
+		display.headroom === undefined ? asRecord(legacyHeadroom.display) : rootHeadroomDisplay;
+	const headroom = normalizeHeadroomConfig({
+		...legacyHeadroom,
+		...rootHeadroomBehavior,
+		display: headroomDisplay,
+	});
+	const proxyTokenFile =
+		typeof rootHeadroomBehavior.proxyTokenFile === "string"
+			? rootHeadroomBehavior.proxyTokenFile
+			: typeof rootHeadroomBehavior.tokenFile === "string"
+				? rootHeadroomBehavior.tokenFile
+				: typeof legacyHeadroom.proxyTokenFile === "string"
+					? legacyHeadroom.proxyTokenFile
+					: HEADROOM_PROXY_TOKEN_FILE;
+
+	const legacyPrompt =
+		display.promptBorder === undefined || display.contextRail === undefined ? asRecord(legacy.promptBorder) : {};
+	const rootPrompt = asRecord(display.promptBorder);
+	const rootRail = display.contextRail;
+	const prompt = normalizePromptBorderConfig({
+		...legacyPrompt,
+		promptBorder: mergeRecords(legacyPrompt.promptBorder, rootPrompt),
+		contextRail: rootRail ?? legacyPrompt.contextRail,
+	});
+	const rtk = normalizeRtkConfig(source);
+
 	return {
 		display: {
 			codegraph: { visibility: (asRecord(display.codegraph).visibility ?? "ready") as IntegrationVisibility },
 			beads: { visibility: (asRecord(display.beads).visibility ?? "ready") as IntegrationVisibility },
 			sharedDisplay,
-			caveman: features.display.caveman,
-			ponytail: features.display.ponytail,
-			headroom: features.display.headroom,
-			rtk: features.display.rtk,
-			promptBorder: features.display.promptBorder,
-			contextRail: features.display.contextRail,
+			caveman: { nativeVisible: caveman.nativeVisible, display: clone(caveman.display) },
+			ponytail: { nativeVisible: ponytail.nativeVisible, display: clone(ponytail.display) },
+			headroom: clone(headroom.display),
+			rtk: clone(rtk.display),
+			promptBorder: {
+				style: prompt.style,
+				layout: prompt.layout,
+			},
+			contextRail: clone(prompt.contextRail),
 		},
 		behavior: {
 			codegraph: { policy: behavior.codegraph !== undefined && !isRecord(behavior.codegraph) ? undefined : codegraphPolicy === undefined ? "auto" : codegraphPolicy === "auto" || codegraphPolicy === "off" ? codegraphPolicy : undefined },
 			beads: { policy: behavior.beads !== undefined && !isRecord(behavior.beads) ? undefined : beadsPolicy === undefined ? "auto" : beadsPolicy === "auto" || beadsPolicy === "off" ? beadsPolicy : undefined },
 			pstack: pstackDraft(behavior.pstack),
-			caveman: features.behavior.caveman,
-			ponytail: features.behavior.ponytail,
-			headroom: features.behavior.headroom,
-			rtk: features.behavior.rtk,
+			caveman: { defaultMode: caveman.defaultMode },
+			ponytail: { defaultMode: ponytail.defaultMode },
+			headroom: {
+				enabled: headroom.enabled,
+				baseUrl: headroom.baseUrl,
+				allowRemote: headroom.allowRemote,
+				autoStart: headroom.autoStart,
+				command: headroom.command,
+				minContextTokens: headroom.minContextTokens,
+				minMessageChars: headroom.minMessageChars,
+				timeoutMs: headroom.timeoutMs,
+				proxyTokenFile,
+			},
+			rtk: { enabled: rtk.enabled, retentionDays: rtk.retentionDays },
 		},
 	};
 }
@@ -544,7 +623,7 @@ function loadLegacySources(root: CodesookOmpConfig): { sources: LegacySources; m
 		const source = packageSource ?? firstLegacySource([path.join(agentDirectory, "caveman.json")]);
 		if (source) {
 			sources.caveman =
-				source.path === LEGACY_CAVEMAN_CONFIG_PATH ? source.value : normalizeLegacySettingsCaveman(source.value);
+				source.path === LEGACY_CAVEMAN_CONFIG_PATH ? source.value : normalizeLegacyCavemanConfig(source.value);
 			migrated.push(source);
 		}
 	}
@@ -697,6 +776,12 @@ export function persistSettingsDraft(
 	}
 	return config;
 }
+type InitAsset = { path: string; content: string };
+
+function staticAssetContent(source: string): string {
+	const frame = parseFrameSequenceAsset(source)?.frames[0];
+	return frame === undefined ? "" : `${frame.join("\n")}\n`;
+}
 
 function resolveGlyphDirectory(directory: string): string {
 	if (directory === "~") return os.homedir();
@@ -704,6 +789,16 @@ function resolveGlyphDirectory(directory: string): string {
 	return directory;
 }
 
+function themeSymbol(theme: unknown, name: string, fallback: string): string {
+	try {
+		const symbol = isRecord(theme) ? theme.symbol : undefined;
+		if (typeof symbol !== "function") return fallback;
+		const value = symbol.call(theme, name);
+		return typeof value === "string" && value.trim().length > 0 ? value : fallback;
+	} catch {
+		return fallback;
+	}
+}
 
 function writeMissingFile(filePath: string, content: string): boolean {
 	mkdirSync(path.dirname(filePath), { recursive: true });
@@ -743,8 +838,61 @@ function glyphTargets(draft: UnifiedSettingsDraft, configPath: string): GlyphTar
 	return targets;
 }
 
+function configuredInitAssets(draft: UnifiedSettingsDraft, theme: unknown): InitAsset[] {
+	const assets: InitAsset[] = [];
+	const ponytailDirectory = resolveGlyphDirectory(draft.display.ponytail.display.glyphDirectory);
+	for (const mode of PONYTAIL_MODES) {
+		const source = readFileSync(path.join(PONYTAIL_ASSET_DIRECTORY, `${mode}.txt`), "utf8");
+		assets.push({
+			path: path.join(ponytailDirectory, `${mode}.txt`),
+			content: staticAssetContent(source),
+		});
+	}
+	const cavemanDirectory = resolveGlyphDirectory(draft.display.caveman.display.glyphDirectory);
+	for (const mode of CAVEMAN_ACTIVE_MODES) {
+		const source = readFileSync(path.join(PACKAGE_ASSET_DIRECTORY, `${mode}.txt`), "utf8");
+		assets.push({
+			path: path.join(cavemanDirectory, `${mode}.txt`),
+			content: staticAssetContent(source),
+		});
+	}
 
-async function initializePluginConfig(ctx: ExtensionContext, configPath = CODESOOK_OMP_CONFIG_PATH): Promise<{ message: string; type: "info" | "error" }> {
+	const headroomDirectory = resolveGlyphDirectory(draft.display.headroom.glyphDirectory);
+	for (const state of DISPLAY_STATES) {
+		assets.push({
+			path: path.join(headroomDirectory, `${state}.txt`),
+			content: `${resolveThemeGlyph(theme, state) || DEFAULT_GLYPHS[state]}\n`,
+		});
+	}
+
+	const promptDefaults = [
+		{ path: DEFAULT_LEFT_GLYPH_TEXT_PATH, content: staticAssetContent(DEFAULT_LEFT_GLYPH_TEXT) },
+		{ path: DEFAULT_RIGHT_GLYPH_TEXT_PATH, content: "" },
+		{ path: DEFAULT_STATUS_SPINNER_GLYPH_TEXT_PATH, content: "" },
+		{ path: DEFAULT_ACTIVITY_SPINNER_GLYPH_TEXT_PATH, content: "" },
+	];
+	assets.push(...promptDefaults);
+
+	const rail = draft.display.contextRail;
+	const railDirectory = resolveGlyphDirectory(rail.glyphDirectory);
+	const roleGlyphs: Record<(typeof CONTEXT_RAIL_ROLES)[number], string> = {
+		speculation: themeSymbol(theme, "context.speculation", "╎"),
+		pointer: themeSymbol(theme, "context.pointer", "●"),
+		compaction: themeSymbol(theme, "context.compaction", "┃"),
+		maximum: themeSymbol(theme, "boxRound.vertical", "│"),
+	};
+	assets.push(
+		{ path: path.join(railDirectory, "label.txt"), content: `${themeSymbol(theme, "status.success", "✓")}\n` },
+		{ path: path.join(railDirectory, "pointer.txt"), content: `${roleGlyphs.pointer}\n` },
+		...CONTEXT_RAIL_ROLES.map(role => ({
+			path: path.join(railDirectory, rail[role].framesFile),
+			content: `${roleGlyphs[role]}\n`,
+		})),
+	);
+	return assets;
+}
+
+function initializePluginConfig(ctx: ExtensionContext, configPath = CODESOOK_OMP_CONFIG_PATH): { message: string; type: "info" | "error" } {
 	const created: string[] = [];
 	const existed: string[] = [];
 	const failed: string[] = [];
@@ -767,8 +915,7 @@ async function initializePluginConfig(ctx: ExtensionContext, configPath = CODESO
 	const root = readCodesookOmpConfig(configPath);
 	const draft = draftFromRootConfig(root.valid ? root.value : undefined);
 	try {
-		const { configuredInitAssets } = await import("./initialize-assets.ts");
-		const uniqueAssets = new Map<string, { path: string; content: string }>();
+		const uniqueAssets = new Map<string, InitAsset>();
 		for (const asset of configuredInitAssets(draft, ctx.ui.theme)) {
 			uniqueAssets.set(path.resolve(asset.path), asset);
 		}
@@ -809,8 +956,18 @@ function validateDraft(draft: UnifiedSettingsDraft): string | undefined {
 	if (!PSTACK_THINKING.includes(pstack.defaultThinking)) return "pstack default thinking must be low, medium, high, or xhigh.";
 	const sharedErrors = validateSharedDisplayConfig(clone(draft.display.sharedDisplay));
 	if (sharedErrors.length > 0) return sharedErrors[0];
-	const featureError = validateSettingsFeatures(draft);
-	if (featureError) return featureError;
+	const cavemanError = validateCavemanConfig({
+		defaultMode: draft.behavior.caveman.defaultMode,
+		nativeVisible: draft.display.caveman.nativeVisible,
+		display: draft.display.caveman.display,
+	});
+	if (cavemanError) return cavemanError;
+	const ponytailError = validatePonytailConfig({
+		defaultMode: draft.behavior.ponytail.defaultMode,
+		nativeVisible: draft.display.ponytail.nativeVisible,
+		display: draft.display.ponytail.display,
+	});
+	if (ponytailError) return ponytailError;
 	const headroom = draft.behavior.headroom;
 	try {
 		const url = new URL(headroom.baseUrl);
@@ -849,16 +1006,14 @@ function validateDraft(draft: UnifiedSettingsDraft): string | undefined {
 	return undefined;
 }
 
-type SettingItem = {
-	id: string;
-	label: string;
-	currentValue: string;
-	description?: string;
-	warning?: string;
-	heading?: boolean;
-	values?: readonly string[];
-	editText?: boolean;
-};
+function inputSubmenu(current: string, done: (value?: string) => void): ExtensionRows {
+	const input = new Input();
+	input.prompt = "> ";
+	input.setValue(current);
+	input.onSubmit = value => done(value);
+	input.onEscape = () => done(undefined);
+	return input;
+}
 
 function boolItem(
 	id: string,
@@ -893,7 +1048,7 @@ function selectItem(
 		currentValue: value,
 		description,
 		warning,
-		...(readOnly ? {} : { values }),
+		...(readOnly ? {} : { values: [...values] }),
 	};
 }
 
@@ -911,7 +1066,7 @@ function textItem(
 		currentValue: value,
 		description,
 		warning,
-		...(!readOnly && { editText: true }),
+		...(readOnly ? {} : { submenu: (current, done) => inputSubmenu(current, done) }),
 	};
 }
 
@@ -924,6 +1079,7 @@ function numberItem(
 ): SettingItem {
 	return textItem(id, label, String(value), description, warning);
 }
+
 function settingsItems(
 	draft: UnifiedSettingsDraft,
 	presence: PluginPresence,
@@ -1022,8 +1178,8 @@ function settingsItems(
 		textItem("rtk.template", "Display template", draft.display.rtk.template, "Placeholders {glyph} {percent} {tokensSaved} {tokensInput} {commands}.", rtkWarning),
 		textItem("rtk.glyphDirectory", "Glyph directory", draft.display.rtk.glyphDirectory, "External RTK glyph directory with active/off/missing .txt files.", rtkWarning),
 		{ id: "section:prompt", label: "Prompt Border", currentValue: "", heading: true },
-		selectItem("prompt.style", "Style", draft.display.promptBorder.style, BORDER_STYLES, "Prompt border style.", promptWarning),
-		selectItem("prompt.layout", "Layout", draft.display.promptBorder.layout, BORDER_LAYOUTS, "Prompt border layout.", promptWarning),
+		selectItem("prompt.style", "Style", draft.display.promptBorder.style, Object.keys(borderStyles) as BorderStyleName[], "Prompt border style.", promptWarning),
+		selectItem("prompt.layout", "Layout", draft.display.promptBorder.layout, ["full", "bottom", "sides", "top-bottom", "default"], "Prompt border layout.", promptWarning),
 		{ id: "section:rail", label: "Context Rail", currentValue: "", heading: true },
 		boolItem("rail.enabled", "Enabled", rail.enabled, "Render plugin Context Rail; native context gauge remains independent.", promptWarning),
 		selectItem("rail.placement", "Placement", rail.placement, RAIL_PLACEMENTS, "Place rail inside, above, or below prompt editor.", promptWarning),
@@ -1037,6 +1193,30 @@ function settingsItems(
 	];
 }
 
+function trackTextSubmenus(
+	items: SettingItem[],
+	onOpen: () => void,
+	onClose: () => void,
+): SettingItem[] {
+	return items.map(item => {
+		const submenu = item.submenu;
+		if (!submenu) return item;
+		return {
+			...item,
+			submenu: (current, done) => {
+				onOpen();
+				let closed = false;
+				const finish = (value?: string): void => {
+					if (closed) return;
+					closed = true;
+					onClose();
+					done(value);
+				};
+				return submenu(current, finish);
+			},
+		};
+	});
+}
 
 function updateDraft(draft: UnifiedSettingsDraft, id: string, value: string): void {
 	const bool = value === "true";
@@ -1143,37 +1323,33 @@ function statusText(snapshot: StatusSnapshot): string {
 }
 
 async function showStatus(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
-	if (!ctx.hasUI || ctx.mode !== "tui") {
-		const detected = await detectPresence(pi);
-		ctx.ui.notify(statusText({ ...detected, root: readCodesookOmpConfig() }), "info");
+	if (!ctx.hasUI || typeof ctx.ui.custom !== "function") {
+		const [detected] = await Promise.all([detectPresence(pi)]);
+		ctx.ui.notify(statusText({ presence: detected.presence, root: readCodesookOmpConfig() }), "info");
 		return;
 	}
 	await ctx.ui.custom<void>(
-		(ui, theme, _keybindings, done): ExtensionRows => {
+		(ui, theme, _keybindings, done) => {
 			let snapshot: StatusSnapshot = {};
 			let closed = false;
-			void detectPresence(pi).then(detected => {
+			void Promise.all([detectPresence(pi)]).then(([detected]) => {
 				if (closed) return;
-				snapshot = { ...detected, root: readCodesookOmpConfig() };
+				snapshot = { presence: detected.presence, error: detected.error, root: readCodesookOmpConfig() };
 				ui.requestRender();
 			});
-			return {
-				render(width) {
-					return [
-						theme.fg("accent", theme.bold("Codesook OMP Plugin Status")),
-						...statusText(snapshot).split("\n").flatMap(line => wrap(line, Math.max(1, width))),
-						"",
-						theme.fg("dim", "Enter/Esc close"),
-					].map(row => truncate(row, width));
+			const component: ExtensionRows = {
+				render(width: number): string[] {
+					const body = statusText(snapshot).split("\n");
+					return [theme.fg("accent", theme.bold("Codesook OMP Plugin Status")), ...body.map(line => line.length > width ? line.slice(0, width) : line), "", theme.fg("dim", "Enter/Esc close")];
 				},
-				handleInput(data) {
+				handleInput(data: string): void {
 					if (isEnter(data) || isEscape(data)) {
 						closed = true;
 						done(undefined);
 					}
 				},
-				dispose() { closed = true; },
 			};
+			return component;
 		},
 		{ overlay: true },
 	);
@@ -1201,8 +1377,8 @@ const SETTINGS_ACTIONS = [
 ] as const;
 
 export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, configPath = CODESOOK_OMP_CONFIG_PATH): Promise<void> {
-	if (!ctx.hasUI || ctx.mode !== "tui") {
-		ctx.ui.notify("Codesook OMP Plugin settings require an interactive UI. Use /omp-plugins status or /omp-plugins init config without a TUI.", "warning");
+	if (!ctx.hasUI || typeof ctx.ui.custom !== "function") {
+		ctx.ui.notify("Codesook OMP Plugin settings require an interactive UI.", "warning");
 		return;
 	}
 	const projectPath = await resolveIntegrationProject(ctx.cwd);
@@ -1210,175 +1386,272 @@ export async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, conf
 	let draft = loaded.draft;
 	let legacySources = loaded.legacySources;
 	let error = loaded.errors.join("\n") || presenceError;
-	await ctx.ui.custom<void>((ui, theme, _keybindings, done): ExtensionRows => {
-		let closed = false;
-		let confirmingApply = false;
-		let confirmingDiscard = false;
-		let initializationResult: string[] | undefined;
-		let resultOffset = 0;
-		let openSectionId: string | undefined;
-		let sectionIndex = 0;
-		let menuIndex = 0;
-		let editing: { id: string; value: string; cursor: number } | undefined;
-		let baseline = new Map(settingsItems(draft, presence).map(item => [item.id, item.currentValue]));
-		const changedIn = (items: readonly SettingItem[]): number => items.filter(item => !item.heading && baseline.get(item.id) !== item.currentValue).length;
-		const totalChanged = (): number => settingsSections(draft, presence).reduce((sum, section) => sum + changedIn(section.items), 0);
-		const sections = (): SettingsSection[] => settingsSections(draft, presence);
-		const finish = (): void => {
-			if (closed) return;
-			closed = true;
-			done(undefined);
-		};
-		const apply = async (): Promise<void> => {
-			const validation = validateDraft(draft);
-			if (validation) { error = validation; ui.requestRender(); return; }
-			try {
-				const config = persistSettingsDraft(draft, configPath, legacySources);
-				pi.events.emit(CODESOOK_OMP_CONFIG_CHANGED, { config });
-				finish();
-			} catch (cause) {
-				error = cause instanceof Error ? cause.message : String(cause);
-				ui.requestRender();
-			}
-		};
-		const reload = (): void => {
-			const next = loadSettingsDraft(projectPath, configPath);
-			draft = next.draft;
-			legacySources = next.legacySources;
-			error = next.errors.join("\n") || undefined;
-			baseline = new Map(settingsItems(draft, presence).map(item => [item.id, item.currentValue]));
-			openSectionId = undefined;
-			ui.requestRender();
-		};
-		const menuEntries = (): { id: string; label: string; detail: string; description?: string }[] => [
-			...sections().map(section => ({
-				id: section.id,
-				label: section.label,
-				detail: [changedIn(section.items) ? `${changedIn(section.items)} changed` : "", section.id !== "section:presence" && section.items.some(item => item.warning) ? sectionAbsentLabel(section.id) : ""].filter(Boolean).join(" · "),
-			})),
-			...SETTINGS_ACTIONS.map(action => ({ id: action.id, label: action.label, detail: "", description: action.description })),
-		];
-		const activate = (id: string): void => {
-			const section = sections().find(candidate => candidate.id === id);
-			if (section) {
-				openSectionId = id;
-				sectionIndex = Math.max(0, section.items.findIndex(item => !item.heading));
-			} else if (id === APPLY_ACTION_ID) confirmingApply = true;
-			else if (id === INIT_ACTION_ID) {
-				void initializePluginConfig(ctx, configPath).then(result => {
-					initializationResult = wrap(result.message, Math.max(1, ui.size().columns - 8));
-					ui.requestRender();
-				});
-				return;
-			}
-			else if (id === STATUS_ACTION_ID) { void showStatus(pi, ctx).then(() => ui.requestRender()); return; }
-			else if (id === GLYPH_STUDIO_ACTION_ID) {
-				const root = readCodesookOmpConfig(configPath);
-				void import("./glyph-studio.ts")
-					.then(glyphStudio => glyphStudio.openGlyphStudio(pi, ctx, glyphTargets(draftFromRootConfig(root.valid ? root.value : undefined), configPath), configPath))
-					.then(() => ui.requestRender())
-					.catch(cause => {
-						error = `Glyph Studio unavailable: ${cause instanceof Error ? cause.message : String(cause)}`;
+	await ctx.ui.custom<void>(
+		(ui, theme, _keybindings, done) => {
+			let closed = false;
+			let textSubmenuOpen = false;
+			let confirmingApply = false;
+			let confirmingDiscard = false;
+			let initializationResult: ScrollView | undefined;
+			let openSectionId: string | undefined;
+			let sectionList: SettingsList | undefined;
+			let menuIndex = 0;
+			const snapshot = (): Map<string, string> => new Map(settingsItems(draft, presence).map(item => [item.id, item.currentValue]));
+			let baseline = snapshot();
+			const changedIn = (items: readonly SettingItem[]): number =>
+				items.filter(item => !item.heading && baseline.get(item.id) !== item.currentValue).length;
+			const totalChanged = (): number => settingsSections(draft, presence).reduce((sum, section) => sum + changedIn(section.items), 0);
+			const currentSection = (): SettingsSection | undefined => settingsSections(draft, presence).find(section => section.id === openSectionId);
+			const trackedItems = (items: SettingItem[]): SettingItem[] =>
+				trackTextSubmenus(
+					items,
+					() => {
+						textSubmenuOpen = true;
+					},
+					() => {
+						textSubmenuOpen = false;
+					},
+				);
+			const finish = (): void => {
+				if (closed) return;
+				closed = true;
+				initializationResult?.dispose();
+				done(undefined);
+			};
+			const refresh = (): void => {
+				const section = currentSection();
+				if (section) sectionList?.setItems(trackedItems(section.items));
+			};
+			const openSection = (section: SettingsSection): void => {
+				openSectionId = section.id;
+				const items = trackedItems(section.items);
+				sectionList = new SettingsList(
+					items,
+					Math.min(18, items.length),
+					settingsListTheme(theme),
+					(id, value) => {
+						updateDraft(draft, id, value);
+						error = undefined;
+						refresh();
 						ui.requestRender();
-					});
-				return;
-			}
-			else if (id === RELOAD_ACTION_ID) { reload(); return; }
-			else if (id === CANCEL_ACTION_ID) {
-				if (totalChanged() === 0) finish();
-				else confirmingDiscard = true;
-			}
-			ui.requestRender();
-		};
-		const cycle = (item: SettingItem, direction: number): void => {
-			if (!item.values?.length) return;
-			const index = Math.max(0, item.values.indexOf(item.currentValue));
-			updateDraft(draft, item.id, item.values[(index + direction + item.values.length) % item.values.length]!);
-			error = undefined;
-		};
-		return {
-			render(width) {
-				const section = sections().find(candidate => candidate.id === openSectionId);
-				const title = `Codesook OMP Plugin Settings${section ? ` › ${section.label}` : ""}`;
-				const header = [theme.fg("accent", theme.bold(title)), theme.fg("dim", `Root: ${configPath}`), theme.fg("dim", `Project: ${projectIntegrationConfigPath(projectPath)}`), ...(error ? [theme.fg("error", `Error: ${error}`)] : [])];
-				let rows: string[];
-				if (initializationResult) {
-					const page = Math.max(1, ui.size().rows - 8);
-					rows = [...header, "", "Configuration initialization result", ...initializationResult.slice(resultOffset, resultOffset + page), "", "↑↓ scroll · Enter/Esc return"];
-				} else if (confirmingDiscard) rows = [...header, "", `Discard ${totalChanged()} unsaved changes?`, "Nothing is written; live settings stay unchanged.", "", "Enter discard · Esc keep editing · Shift+Enter apply instead"];
-				else if (confirmingApply) rows = [...header, "", "Apply Codesook OMP settings?", "Write root and edited project settings; notify loaded extensions.", "", "Enter apply · Esc keep editing"];
-				else if (editing && section) rows = [...header, "", `${section.items[sectionIndex]!.label}: ${editing.value.slice(0, editing.cursor)}▏${editing.value.slice(editing.cursor)}`, "Enter save · Esc discard"];
-				else if (section) {
-					const page = Math.max(1, ui.size().rows - header.length - 5);
-					const start = Math.max(0, Math.min(section.items.length - page, sectionIndex - page + 1));
-					rows = [...header, "", ...section.items.slice(start, start + page).map((item, offset) => {
-						const selected = start + offset === sectionIndex;
-						if (item.heading) return `${selected ? "› " : "  "}${item.label}`;
-						const changed = baseline.get(item.id) !== item.currentValue;
-						return `${selected ? "> " : "  "}${item.label}: ${changed ? theme.fg("warning", item.currentValue) : item.currentValue}${item.warning ? ` · ${item.warning}` : ""}`;
-					}), "", "↑↓ navigate · ←→ change · Enter edit · Esc back · Shift+Enter apply"];
-				} else {
-					const entries = menuEntries();
-					const page = Math.max(1, ui.size().rows - header.length - 7);
-					const start = Math.max(0, Math.min(entries.length - page, menuIndex - page + 1));
-					rows = [...header, "", ...entries.slice(start, start + page).map((entry, offset) => `${start + offset === menuIndex ? "> " : "  "}${entry.label}${entry.detail ? `  ${entry.detail}` : ""}`), "", ...(entries[menuIndex]?.description ? [entries[menuIndex]!.description!] : []), "↑↓ navigate · Enter open · Shift+Enter apply · Esc cancel"];
+					},
+					() => {
+						openSectionId = undefined;
+						sectionList = undefined;
+						ui.requestRender();
+					},
+					{ hint: "↑↓ navigate · Enter edit · Esc back · Shift+Enter apply" },
+				);
+			};
+			const apply = async (): Promise<void> => {
+				if (closed) return;
+				const validation = validateDraft(draft);
+				if (validation) {
+					error = validation;
+					ui.requestRender();
+					return;
 				}
-				return rows.flatMap(row => wrap(row, Math.max(1, width))).map(row => truncate(row, width));
-			},
-			handleInput(data) {
-				if (initializationResult) {
-					if (isEnter(data) || isEscape(data)) initializationResult = undefined;
-					else if (isUp(data)) resultOffset = Math.max(0, resultOffset - 1);
-					else if (isDown(data)) resultOffset += 1;
-				} else if (confirmingDiscard) {
-					if (isEscape(data)) confirmingDiscard = false;
-					else if (isShiftEnter(data)) { confirmingDiscard = false; void apply(); return; }
-					else if (isEnter(data)) { finish(); return; }
-				} else if (confirmingApply) {
-					if (isEscape(data)) confirmingApply = false;
-					else if (isEnter(data) || isShiftEnter(data)) { confirmingApply = false; void apply(); return; }
-				} else if (editing) {
-					if (isEscape(data)) editing = undefined;
-					else if (isEnter(data)) { updateDraft(draft, editing.id, editing.value); editing = undefined; error = undefined; }
-					else if (data === "\x7f" || data === "\b" || data === "\x1b[127u") {
-						if (editing.cursor > 0) { editing.value = editing.value.slice(0, editing.cursor - 1) + editing.value.slice(editing.cursor); editing.cursor -= 1; }
-					} else if (data === "\x1b[3~" || data === "\x1b[57349u") editing.value = editing.value.slice(0, editing.cursor) + editing.value.slice(editing.cursor + 1);
-					else if (isLeft(data)) editing.cursor = Math.max(0, editing.cursor - 1);
-					else if (isRight(data)) editing.cursor = Math.min(editing.value.length, editing.cursor + 1);
-					else {
-						const pasted = data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~");
-						const text = pasted ? data.slice(6, -6).replace(/[\r\n]/g, "") : [...data].length === 1 && data >= " " ? data : "";
-						if (text) {
-							editing.value = editing.value.slice(0, editing.cursor) + text + editing.value.slice(editing.cursor);
-							editing.cursor += text.length;
-						}
+				try {
+					const config = persistSettingsDraft(draft, configPath, legacySources);
+					try {
+						pi.events.emit(CODESOOK_OMP_CONFIG_CHANGED, { config });
+					} catch (eventError) {
+						error = `Saved, but live-change event failed: ${eventError instanceof Error ? eventError.message : String(eventError)}`;
+						ui.requestRender();
+						return;
 					}
-				} else if (isShiftEnter(data)) { void apply(); return; }
-				else if (openSectionId) {
-					const items = sections().find(candidate => candidate.id === openSectionId)?.items ?? [];
-					const item = items[sectionIndex];
-					if (isEscape(data)) openSectionId = undefined;
-					else if (isUp(data) || isDown(data)) {
-						for (let i = 0; i < items.length; i++) {
-							sectionIndex = (sectionIndex + (isUp(data) ? -1 : 1) + items.length) % items.length;
-							if (!items[sectionIndex]!.heading) break;
-						}
-					} else if (item && (isLeft(data) || isRight(data))) cycle(item, isLeft(data) ? -1 : 1);
-					else if (item && isEnter(data) && !item.heading) {
-						if (item.values) cycle(item, 1);
-						else if (item.editText) editing = { id: item.id, value: item.currentValue, cursor: item.currentValue.length };
-					}
-				} else {
-					const entries = menuEntries();
-					if (isUp(data)) menuIndex = (menuIndex + entries.length - 1) % entries.length;
-					else if (isDown(data)) menuIndex = (menuIndex + 1) % entries.length;
-					else if (isEnter(data)) { activate(entries[menuIndex]!.id); return; }
-					else if (isEscape(data)) { if (totalChanged() > 0) confirmingDiscard = true; else finish(); return; }
+					finish();
+				} catch (applyError) {
+					error = applyError instanceof Error ? applyError.message : String(applyError);
+					ui.requestRender();
+				}
+			};
+			const reload = (): void => {
+				const next = loadSettingsDraft(projectPath, configPath);
+				draft = next.draft;
+				legacySources = next.legacySources;
+				error = next.errors.join("\n") || undefined;
+				baseline = snapshot();
+				openSectionId = undefined;
+				sectionList = undefined;
+				ui.requestRender();
+			};
+			const menuEntries = (): { id: string; label: string; detail: string; description?: string }[] => [
+				...settingsSections(draft, presence).map(section => {
+					const changed = changedIn(section.items);
+					const unloaded = section.id !== "section:presence" && section.items.some(item => item.warning);
+					return {
+						id: section.id,
+						label: section.label,
+						detail: [changed > 0 ? `${changed} changed` : "", unloaded ? sectionAbsentLabel(section.id) : ""].filter(Boolean).join(" · "),
+					};
+				}),
+				...SETTINGS_ACTIONS.map(action => ({
+					id: action.id,
+					label: action.label,
+					detail: action.id === APPLY_ACTION_ID && totalChanged() > 0 ? `${totalChanged()} changed` : "",
+					description: action.description,
+				})),
+			];
+			const cancel = (): void => {
+				if (totalChanged() === 0) {
+					finish();
+					return;
+				}
+				confirmingDiscard = true;
+				ui.requestRender();
+			};
+			const activate = (id: string): void => {
+				const section = settingsSections(draft, presence).find(candidate => candidate.id === id);
+				if (section) {
+					openSection(section);
+				} else if (id === APPLY_ACTION_ID) {
+					confirmingApply = true;
+				} else if (id === INIT_ACTION_ID) {
+					const result = initializePluginConfig(ctx, configPath);
+					initializationResult = new ScrollView(theme.fg(result.type === "error" ? "error" : "text", result.message), {
+						height: 18,
+						theme: { track: text => theme.fg("dim", text), thumb: text => theme.fg("accent", text) },
+					});
+				} else if (id === STATUS_ACTION_ID) {
+					void showStatus(pi, ctx).then(() => ui.requestRender());
+					return;
+				} else if (id === GLYPH_STUDIO_ACTION_ID) {
+					const root = readCodesookOmpConfig(configPath);
+					void openGlyphStudio(pi, ctx, glyphTargets(draftFromRootConfig(root.valid ? root.value : undefined), configPath), configPath).then(() => ui.requestRender());
+					return;
+				} else if (id === RELOAD_ACTION_ID) {
+					reload();
+					return;
+				} else if (id === CANCEL_ACTION_ID) {
+					cancel();
+					return;
 				}
 				ui.requestRender();
-			},
-		};
-	}, { overlay: true });
+			};
+			const component: ExtensionRows = {
+				render(width: number): string[] {
+					if (initializationResult) {
+						initializationResult.setHeight(Math.max(4, Math.min(18, ui.size().rows - 6)));
+						return [
+							theme.fg("accent", theme.bold("Configuration initialization result")),
+							...initializationResult.render(width),
+							"",
+							theme.fg("dim", "↑↓ scroll · Enter/Esc keep editing"),
+						];
+					}
+					const changed = totalChanged();
+					const section = currentSection();
+					const heading = theme.fg("accent", theme.bold("Codesook OMP Plugin Settings"));
+					const title = section ? `${heading} ${theme.fg("dim", "›")} ${theme.fg("accent", theme.bold(section.label))}` : heading;
+					const header = [
+						title + (changed > 0 ? `  ${theme.fg("warning", `${changed} unsaved`)}` : ""),
+						theme.fg("dim", `Root: ${configPath}`),
+						theme.fg("dim", `Project: ${projectIntegrationConfigPath(projectPath)}`),
+						...(error ? [theme.fg("error", `Error: ${error}`)] : []),
+					];
+					if (confirmingDiscard) {
+						return [
+							...header,
+							"",
+							theme.fg("warning", theme.bold(`Discard ${changed} unsaved change${changed === 1 ? "" : "s"}?`)),
+							"Nothing is written; live settings stay unchanged.",
+							"",
+							theme.fg("dim", "Enter discard · Esc keep editing · Shift+Enter apply instead"),
+						];
+					}
+					if (confirmingApply) {
+						return [
+							...header,
+							"",
+							theme.fg("accent", theme.bold("Apply Codesook OMP settings?")),
+							"Write root and edited project settings; notify loaded extensions.",
+							"",
+							theme.fg("dim", "Enter apply · Esc keep editing"),
+						];
+					}
+					if (sectionList) return [...header, "", ...sectionList.render(width)];
+					const entries = menuEntries();
+					const sectionCount = entries.length - SETTINGS_ACTIONS.length;
+					const labelWidth = Math.max(...entries.map(entry => entry.label.length)) + 2;
+					const row = (entry: (typeof entries)[number], index: number): string => {
+						const selected = index === menuIndex;
+						const text = `${selected ? "> " : "  "}${entry.label.padEnd(labelWidth)}`;
+						return (selected ? theme.fg("accent", text) : text) + (entry.detail ? theme.fg("warning", entry.detail) : "");
+					};
+					return [
+						...header,
+						"",
+						theme.fg("dim", "Settings"),
+						...entries.slice(0, sectionCount).map((entry, index) => row(entry, index)),
+						"",
+						theme.fg("dim", "Actions"),
+						...entries.slice(sectionCount).map((entry, index) => row(entry, sectionCount + index)),
+						"",
+						...(entries[menuIndex]?.description ? [theme.fg("dim", entries[menuIndex]!.description!)] : []),
+						theme.fg("dim", "↑↓ navigate · Enter open · Shift+Enter apply · Esc cancel"),
+					];
+				},
+				handleInput(data: string): void {
+					if (initializationResult) {
+						if (isEnter(data) || isEscape(data)) {
+							initializationResult.dispose();
+							initializationResult = undefined;
+						} else {
+							initializationResult.handleScrollKey(data);
+						}
+						ui.requestRender();
+						return;
+					}
+					if (confirmingDiscard) {
+						if (isEscape(data)) {
+							confirmingDiscard = false;
+							ui.requestRender();
+						} else if (isShiftEnter(data)) {
+							confirmingDiscard = false;
+							void apply();
+						} else if (isEnter(data)) {
+							finish();
+						}
+						return;
+					}
+					if (confirmingApply) {
+						if (isEscape(data)) {
+							confirmingApply = false;
+							ui.requestRender();
+						} else if (isEnter(data) || isShiftEnter(data)) {
+							confirmingApply = false;
+							void apply();
+						}
+						return;
+					}
+					if (isShiftEnter(data) && !textSubmenuOpen) {
+						void apply();
+						return;
+					}
+					if (sectionList) {
+						sectionList.handleInput(data);
+						ui.requestRender();
+						return;
+					}
+					const entries = menuEntries();
+					const key = keyOf(data);
+					if (key === "up") menuIndex = (menuIndex + entries.length - 1) % entries.length;
+					else if (key === "down") menuIndex = (menuIndex + 1) % entries.length;
+					else if (isEnter(data)) {
+						activate(entries[menuIndex]!.id);
+						return;
+					} else if (isEscape(data)) {
+						cancel();
+						return;
+					}
+					ui.requestRender();
+				},
+			};
+			return component;
+		},
+		{ overlay: true },
+	);
 }
 
 export default function codesookOmpPluginSettings(pi: ExtensionAPI): void {
@@ -1408,7 +1681,7 @@ export default function codesookOmpPluginSettings(pi: ExtensionAPI): void {
 				return;
 			}
 			if (argument === "init config") {
-				const result = await initializePluginConfig(ctx);
+				const result = initializePluginConfig(ctx);
 				ctx.ui.notify(result.message, result.type);
 				return;
 			}

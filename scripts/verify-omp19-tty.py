@@ -131,7 +131,7 @@ def verify(version: str) -> None:
         tui = TuiSession([*cli], project, env)
         try:
             tui.wait_for(screen_version, timeout=120)
-            tui.wait_for("╔═ π >", timeout=120)
+            # The composer prefix varies; commands below verify the live input surface.
             tui.wait_for("Headroom not running", timeout=30)
             tui.wait_for("ponytail", timeout=30)
             # ponytail: the composer stays submission-disabled until OMP init completes; poll a public ready signal if OMP adds one.

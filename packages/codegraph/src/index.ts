@@ -1,8 +1,8 @@
 import { lstatSync } from "node:fs";
 import * as path from "node:path";
-import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
 import type { ExtensionAPI, ExtensionContext, ExtensionRows } from "@oh-my-pi/pi-coding-agent";
 import { truncate } from "@oh-my-pi/pi-tui/text/width";
+import { keyOf } from "@codesook/omp-shared-display/tui";
 import { connectSharedDisplay, type SharedDisplayPublisher } from "@codesook/omp-shared-display/client";
 import { CODESOOK_OMP_CONFIG_CHANGED, isRecord, readCodesookOmpConfig } from "@codesook/omp-shared-display/config-store";
 import { readIntegrationSettings, resolveIntegrationProject, setProjectIntegrationPolicy, type IntegrationPolicy, type IntegrationVisibility } from "@codesook/omp-shared-display/project-integrations";
@@ -130,7 +130,7 @@ export default function codegraphExtension(pi: ExtensionAPI, options: CodeGraphO
 		}
 	};
 	const showStatus = async (ctx: ExtensionContext): Promise<void> => {
-		if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui.custom !== "function") {
+		if (!ctx.hasUI || typeof ctx.ui.custom !== "function") {
 			const current = await refresh(ctx);
 			if (current) ctx.ui.notify(formatCodeGraphStatus(current), "info");
 			return;
@@ -143,15 +143,14 @@ export default function codegraphExtension(pi: ExtensionAPI, options: CodeGraphO
 				text = current ? formatCodeGraphStatus(current) : "Status changed during inspection; run /codegraph status again.";
 				ui.requestRender();
 			});
-			const rows: ExtensionRows = {
+			const component: ExtensionRows = {
 				render: width => [theme.fg("accent", theme.bold("CodeGraph Status")), ...text.split("\n").map(line => truncate(line, width)), "", theme.fg("dim", "Enter/Esc close")],
 				handleInput: data => {
-					const key = decodeKey(data, { kitty: true, backspaceIsCtrl: false })?.id;
+					const key = keyOf(data);
 					if (key === "enter" || key === "escape") { closed = true; done(undefined); }
 				},
-				dispose: () => { closed = true; },
 			};
-			return rows;
+			return component;
 		}, { overlay: true });
 	};
 	const initialize = async (ctx: ExtensionContext): Promise<void> => {
@@ -212,7 +211,7 @@ export default function codegraphExtension(pi: ExtensionAPI, options: CodeGraphO
 		handler: async (args, ctx) => {
 			let operation = args.trim().toLowerCase();
 			if (!operation) {
-				if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui.select !== "function") {
+				if (!ctx.hasUI || typeof ctx.ui.select !== "function") {
 					ctx.ui.notify("CodeGraph commands:\n/codegraph status — Show read-only project status.\n/codegraph init — Initialize native project data and its initial graph, or reuse existing data; preserve policy.\n/codegraph auto — Enable project guidance when ready.\n/codegraph off — Disable only this plugin's project guidance.", "info");
 					return;
 				}

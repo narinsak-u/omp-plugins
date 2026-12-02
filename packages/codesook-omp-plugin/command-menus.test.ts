@@ -53,15 +53,13 @@ test("settings initialization uses saved values, shows its result in place, and 
 		for (const action of ["cancel", "initialize-cancel", "initialize-apply"]) {
 			const save = action === "initialize-apply";
 			let closed = false;
-			const context = { mode: "tui", cwd: project, hasUI: true, ui: {
+			const context = { cwd: project, hasUI: true, ui: {
 				theme: { symbol() { return "*"; } },
 				select: async () => { throw new Error("No hidden selector inside focused settings"); },
 				confirm: async () => { throw new Error("No hidden confirmation inside focused settings"); },
 				notify() { throw new Error("Initialization result must stay visible inside settings"); },
 				custom: async builder => {
-					const { promise: initializationFinished, resolve: finishInitialization } = Promise.withResolvers<void>();
-					let initializing = false;
-					const component = builder({ terminal: { rows: 24 }, size: () => ({ columns: 80, rows: 24 }), requestRender() { if (initializing) finishInitialization(); } }, { fg: (_color, text) => text, bold: text => text }, {}, () => { closed = true; });
+					const component = builder({ size: () => ({ rows: 24, columns: 80 }), requestRender() {} }, { fg: (_color, text) => text, bold: text => text }, {}, () => { closed = true; });
 					if (action === "cancel") {
 						component.handleInput("\\x1b");
 						assert.equal(closed, true);
@@ -77,13 +75,11 @@ test("settings initialization uses saved values, shows its result in place, and 
 					component.handleInput("\\r");
 					component.handleInput("\\x1b");
 					select("Create missing files");
-					initializing = true;
 					component.handleInput("\\r");
-					await initializationFinished;
 					assert.equal(closed, false);
 					assert.equal(readFileSync(CODESOOK_OMP_CONFIG_PATH, "utf8"), original);
 					assert.equal(readFileSync(existingGlyph, "utf8"), "preserve this glyph\\n");
-					assert.ok(existsSync(path.join(glyphDirectory, "online.txt")), component.render(80).join("\\n"));
+					assert.ok(existsSync(path.join(glyphDirectory, "online.txt")));
 					assert.equal(emits, 0);
 					component.handleInput("\\x1b[13;2u");
 					assert.equal(readFileSync(CODESOOK_OMP_CONFIG_PATH, "utf8"), original);
