@@ -6,8 +6,8 @@ It owns the prompt editor replacement, border styles, Context Rail, prompt attac
 
 ## Requirements and install
 
-- OMP 18.1.16 or newer;
-- `@oh-my-pi/pi-coding-agent` and `@oh-my-pi/pi-tui` `>=18.1.16`.
+- OMP 19.4.0 or newer;
+- `@oh-my-pi/pi-coding-agent` and `@oh-my-pi/pi-tui` `>=19.4.0`.
 
 ```sh
 omp plugin install 'github:seenark/omp-plugins[prompt-border-style]'
