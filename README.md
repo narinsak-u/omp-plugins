@@ -247,7 +247,7 @@ The pre-filled answers are Beads as the tracker (seeded from the template shippe
 | `beads` | On-demand [Beads](https://github.com/gastownhall/beads) issue-tracker guidance, ready/open issue counts in the status line, and a live `/beads tasks` list in initialized workspaces | off | `bd` CLI |
 | `process-monitor` | `/procs` lists the processes OMP started with their ports and sessions, stops leftovers after a confirmation, and shows a `⚠ N ports` segment | off | `lsof` (macOS for full attribution) |
 | `skill-stats` | Records every skill use (yours, the agent's, a subagent's) and shows `/skill-stats` dashboards with delete candidates | off | — |
-| pstack | [pstack](https://github.com/cursor/plugins/tree/main/pstack) workflows: `/poteto` mode, playbooks, guards, a review panel on `pstack-*` model roles | separate plugin | OMP 18.11.1 or newer |
+| pstack | [pstack](https://github.com/cursor/plugins/tree/main/pstack) workflows: `/poteto` mode, playbooks, guards, a review panel on `pstack-*` model roles | separate plugin | OMP 19.4.0 or newer |
 | Catppuccin themes | Latte, Frappé, Macchiato and Mocha themes for OMP `/settings` | separate installer | A checkout of this repository |
 
 Each package documents its own behavior in `packages/<name>/README.md`.
@@ -268,8 +268,8 @@ Prefer a guided install? Ask your OMP agent to follow [`docs/agents/setup.md`](d
 
 ## Requirements
 
-- OMP 18.3.1 or newer; pstack needs 18.11.1 or newer.
-- Bun 1.4.0 or newer.
+- OMP 19.4.0 or newer.
+- Bun 1.4.4 or newer.
 
 ```sh
 omp --version
