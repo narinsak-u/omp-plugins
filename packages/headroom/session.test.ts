@@ -118,8 +118,8 @@ async function createHarness(options: { healthDelayMs?: number; timeoutMs?: numb
 			},
 			custom: undefined,
 			setStatus() {},
-			setWidget(_key: string, factory: ((tui: { requestComponentRender(): void }) => { render(width: number): readonly string[] }) | undefined) {
-				widget = factory?.({ requestComponentRender() {} });
+			setWidget(_key: string, factory: ((tui: { requestRender(): void }) => { render(width: number): readonly string[] }) | undefined) {
+				widget = factory?.({ requestRender() {} });
 			},
 		},
 		model: undefined,
@@ -148,7 +148,7 @@ async function createHarness(options: { healthDelayMs?: number; timeoutMs?: numb
 	});
 	const hostHandlers = new Map<string, Handler>();
 	sharedDisplayExtension(
-		{ events, on: (event: string, handler: Handler) => hostHandlers.set(event, handler) } as unknown as ExtensionAPI,
+		{ events, on: (event: string, handler: Handler) => hostHandlers.set(event, handler) } as unknown as Parameters<typeof sharedDisplayExtension>[0],
 		{ configPath: hostConfigPath },
 	);
 	cleanups.push(() => {

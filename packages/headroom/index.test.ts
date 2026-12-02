@@ -61,8 +61,8 @@ describe("Headroom Shared Display producer", () => {
 					notify() {},
 					custom: undefined,
 					setStatus() {},
-					setWidget(_key: string, factory: ((tui: { requestComponentRender(): void }) => { render(width: number): readonly string[] }) | undefined) {
-						widget = factory?.({ requestComponentRender() {} });
+				setWidget(_key: string, factory: ((tui: { requestRender(): void }) => { render(width: number): readonly string[] }) | undefined) {
+					widget = factory?.({ requestRender() {} });
 					},
 				},
 				model: undefined,
@@ -74,15 +74,63 @@ describe("Headroom Shared Display producer", () => {
 			await handlers.get("session_start")?.({}, context);
 			expect(widget).toBeUndefined();
 			const hostHandlers = new Map<string, Handler>();
-			sharedDisplayExtension({
-				events,
-				on(event: string, handler: Handler) { hostHandlers.set(event, handler); },
-			} as unknown as ExtensionAPI, { configPath: hostConfigPath });
+			sharedDisplayExtension(
+				{
+					events,
+					on(event: string, handler: Handler) { hostHandlers.set(event, handler); },
+				} as unknown as Parameters<typeof sharedDisplayExtension>[0],
+				{ configPath: hostConfigPath },
+			);
 			await hostHandlers.get("session_start")?.({}, context);
 			expect(widget?.render(14)).toEqual(["· Headroom off"]);
 			await handlers.get("session_shutdown")?.({}, context);
 			expect(widget).toBeUndefined();
 			await hostHandlers.get("session_shutdown")?.({}, context);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+	it("renders status in an OMP custom view and closes it with Escape", async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-headroom-status-overlay-"));
+		try {
+			const commands = new Map<string, { handler: (args: string, ctx: unknown) => unknown | Promise<unknown> }>();
+			const pi = {
+				events: makeEventBus([]),
+				on() {},
+				registerCommand(name: string, command: { handler: (args: string, ctx: unknown) => unknown | Promise<unknown> }) {
+					commands.set(name, command);
+				},
+				logger: { warn() {}, info() {}, error() {} },
+			};
+			const { default: headroomExtension } = await import(`./index.ts?headroom-status-overlay=${Date.now()}-${Math.random()}`);
+			headroomExtension(pi as unknown as ExtensionAPI, { configPath: path.join(root, "config.json"), env: { PI_HEADROOM_ENABLED: "0" } });
+			type View = { render(width: number): readonly string[]; handleInput(data: string): void };
+			type Factory = (ui: { requestRender(): void }, theme: unknown, keybindings: unknown, done: (result: void) => void) => View | Promise<View>;
+			const context = {
+				hasUI: true,
+				mode: "tui",
+				ui: {
+					theme: {},
+					notify() {},
+					custom: (factory: Factory, options?: { overlay?: boolean }) => {
+						const { promise, resolve, reject } = Promise.withResolvers<void>();
+						const rendered = Promise.withResolvers<void>();
+						expect(options?.overlay).toBe(true);
+						void Promise.resolve(factory({ requestRender: rendered.resolve }, {}, {}, resolve))
+							.then(async view => {
+								await rendered.promise;
+								const lines = view.render(80).join("\n");
+								expect(lines).toContain("Headroom status");
+								expect(lines).toContain("Enabled: no");
+								view.handleInput("\x1b[27u");
+							})
+							.catch(reject);
+						return promise;
+					},
+				},
+			};
+
+			await commands.get("headroom")?.handler("status", context);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
@@ -151,6 +199,7 @@ describe("Headroom Shared Display producer", () => {
 			expect(fs.statSync(tokenPath).mode & 0o777).toBe(0o600);
 			expect(healthToken === "proxy-secret").toBe(true);
 			expect(notifications.at(-1)).toContain("Proxy online");
+			expect(notifications.join("\n")).not.toContain("proxy-secret");
 			await commands.get("headroom")?.handler("token leaked-secret", context);
 			expect(notifications.at(-1)).toContain("Usage: /headroom");
 			expect(fs.readFileSync(tokenPath, "utf8")).toBe("proxy-secret\n");

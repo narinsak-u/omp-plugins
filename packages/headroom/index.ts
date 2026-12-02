@@ -1,9 +1,6 @@
 import type { ContextEvent, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import {
-	Text,
-	matchesKey,
-	type Component,
-} from "@oh-my-pi/pi-tui";
+import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
+import { wrap } from "@oh-my-pi/pi-tui/text/width";
 import {
 	CODESOOK_OMP_CONFIG_CHANGED,
 	isRecord as isConfigRecord,
@@ -133,9 +130,8 @@ export default function headroomExtension(pi: ExtensionAPI, options: HeadroomExt
 		});
 		return runtime;
 	};
-	const events = (pi as unknown as { events?: unknown }).events;
-	if (isHeadroomRootConfigPath(configPath) && isEventBus(events)) {
-		events.on(CODESOOK_OMP_CONFIG_CHANGED, data => {
+	if (isHeadroomRootConfigPath(configPath)) {
+		pi.events.on(CODESOOK_OMP_CONFIG_CHANGED, data => {
 			if (!runtime) return;
 			const next = loadEventConfig(data, runtime);
 			if (!next) return;
@@ -298,8 +294,7 @@ function resetSession(
 	runtime.state.proxyStartAttempted = false;
 	runtime.state.remoteWarningShown = false;
 	runtime.state.offlineWarningShown = false;
-	const events = (pi as unknown as { events?: unknown }).events;
-	runtime.publisher = connectSharedDisplay(isEventBus(events) ? events : undefined, "headroom");
+	runtime.publisher = connectSharedDisplay(pi.events, "headroom");
 	const blocked = isRemoteBlocked(runtime.config);
 	// Start the health check first so the first render shows "loading", not "idle".
 	if (!blocked && runtime.state.enabled) void checkHealthInBackground(runtime, ctx);
@@ -333,10 +328,6 @@ function disposePublisher(runtime: HeadroomRuntime): void {
 	} finally {
 		runtime.publisher = undefined;
 	}
-}
-
-function isEventBus(value: unknown): value is { emit: (channel: string, data: unknown) => void; on: (channel: string, handler: (data: unknown) => void) => () => void } {
-	return typeof value === "object" && value !== null && typeof (value as { emit?: unknown }).emit === "function" && typeof (value as { on?: unknown }).on === "function";
 }
 
 function loadEventConfig(data: unknown, runtime: HeadroomRuntime): HeadroomConfig | undefined {
@@ -610,7 +601,7 @@ async function showReadOnlyOverlay(
 	title: string,
 	load: () => string | Promise<string>,
 ): Promise<void> {
-	if (!ctx.hasUI || typeof ctx.ui.custom !== "function") {
+	if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui.custom !== "function") {
 		try {
 			notify(ctx, await load(), "info");
 		} catch (error) {
@@ -619,28 +610,21 @@ async function showReadOnlyOverlay(
 		return;
 	}
 
-	await ctx.ui.custom<void>((tui, _theme, _keybindings, done) => {
+	await ctx.ui.custom<void>((ui, _theme, _keybindings, done) => {
 		let state: "loading" | "ready" | "error" = "loading";
 		let content = "Loading…";
 		let closed = false;
 		const refresh = (): void => {
-			if (!closed) tui.requestRender();
+			if (!closed) ui.requestRender();
 		};
-		const component: Component = {
+		const component = {
 			render(width: number): readonly string[] {
 				const body = state === "error" ? `Error: ${content}` : content;
-				return [title, ...new Text(body, 1, 0).render(width), "Enter/Esc close"];
+				return [title, ...wrap(body, Math.max(1, width)), "Enter/Esc close"];
 			},
 			handleInput(data: string): void {
-				if (
-					matchesKey(data, "enter") ||
-					matchesKey(data, "return") ||
-					matchesKey(data, "escape") ||
-					matchesKey(data, "esc") ||
-					data === "\r" ||
-					data === "\n" ||
-					data === "\x1b"
-				) {
+				const key = decodeKey(data, { kitty: true, backspaceIsCtrl: false })?.id;
+				if (key === "enter" || key === "escape") {
 					closed = true;
 					done(undefined);
 				}

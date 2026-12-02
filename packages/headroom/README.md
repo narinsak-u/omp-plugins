@@ -14,9 +14,9 @@ Quota and subscription usage are not included.
 
 ## Requirements
 
-- Bun 1.4.0 or newer for local development;
-- OMP 18.1.16 or newer;
-- `@oh-my-pi/pi-coding-agent`, `@oh-my-pi/pi-tui`, and `@oh-my-pi/pi-ai` `>=18.1.16`;
+- Bun 1.4.4 or newer for local development;
+- OMP 19.4.0 or newer;
+- `@oh-my-pi/pi-coding-agent`, `@oh-my-pi/pi-tui`, and `@oh-my-pi/pi-ai` `>=19.4.0`;
 - externally managed Headroom proxy reachable at configured URL.
 
 Headroom does not install, start, or stop proxy processes. Run Docker/Cloudflare or another external deployment separately. `/headroom health` checks reachability.
