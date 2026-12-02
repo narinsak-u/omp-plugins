@@ -2,7 +2,7 @@
 
 Prompt editor border and Context Rail extension for [oh-my-pi](https://github.com/can1357/oh-my-pi).
 
-It owns the prompt editor replacement, border styles, Context Rail, prompt attachment band, and optional spinner glyph overrides. It does not own the Shared Display widget.
+It owns composer border styling and the Context Rail. Custom attachment-band rendering and timed spinner glyph overrides remain blocked on OMP 19 until OMP exposes public APIs. It does not own the Shared Display widget.
 
 ## Requirements and install
 
@@ -103,9 +103,9 @@ Root `/omp-plugins` edits persisted Context Rail settings. `/prompt-border rail 
 
 ## Lifecycle and ownership
 
-Session start, switch, and branch reload the destination and rebuild the editor/rail owner. Session shutdown clears the editor, attachment band, Context Rail, spinner overrides, and session-only overrides. Context Rail frame timers are disposed with the runtime.
+Session start, switch, and branch reload the destination and rebuild the editor/rail owner. Session shutdown clears the editor, Context Rail, and session-only overrides. Custom attachment-band rendering and timed spinner overrides are unavailable on OMP 19 because the host does not expose the required public hooks. Context Rail frame timers are disposed with the runtime.
 
-Prompt Border owns its editor and rail surfaces. `@codesook/omp-shared-display` owns the separate `codesook-shared-display` widget and clock; this package neither mounts that widget nor publishes a Shared Display source.
+Prompt Border owns its composer border shape and Context Rail surfaces. `@codesook/omp-shared-display` owns the separate `codesook-shared-display` widget and clock; this package neither mounts that widget nor publishes a Shared Display source.
 
 ## Development
 
