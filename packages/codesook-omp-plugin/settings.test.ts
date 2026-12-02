@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import * as os from "node:os";
 import * as path from "node:path";
 import { draftFromRootConfig, loadSettingsDraft, openSettings, parsePluginList, persistDraftToRoot, persistSettingsDraft } from "./index";
-import type { Component } from "@oh-my-pi/pi-tui";
 import { projectIntegrationConfigPath } from "@codesook/omp-shared-display/project-integrations";
+type Rows = { render(width: number): readonly string[]; handleInput?(data: string): void };
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
@@ -113,12 +113,13 @@ test("dialog Cancel preserves disk/events; immediate Apply works; Reload discard
 	} as unknown as Parameters<typeof openSettings>[0];
 	let mode: "cancel" | "apply" | "reload" = "cancel";
 	const ctx = {
+		mode: "tui",
 		cwd: project,
 		hasUI: true,
 		ui: {
-			custom: async (builder: (tui: unknown, theme: unknown, keybindings: unknown, done: () => void) => Component) => {
+			custom: async (builder: (ui: { requestRender(): void; size(): { columns: number; rows: number } }, theme: unknown, keybindings: unknown, done: () => void) => Rows) => {
 				let closed = false;
-				const component = builder({ requestRender() {} }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, () => { closed = true; });
+				const component = builder({ requestRender() {}, size: () => ({ columns: 140, rows: 40 }) }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, () => { closed = true; });
 				const select = (label: string): void => {
 					for (let index = 0; index < 150; index++) {
 						if (component.render(140).join("\n").includes(`> ${label}`)) return;
@@ -310,12 +311,13 @@ test("Apply requires a visible confirmation in the settings overlay; Esc retains
 		events: { emit: (_channel: string, value: unknown) => events.push(value) },
 	} as unknown as Parameters<typeof openSettings>[0];
 	const ctx = {
+		mode: "tui",
 		cwd: project,
 		hasUI: true,
 		ui: {
-			custom: async (builder: (tui: unknown, theme: unknown, keybindings: unknown, done: () => void) => Component) => {
+			custom: async (builder: (ui: { requestRender(): void; size(): { columns: number; rows: number } }, theme: unknown, keybindings: unknown, done: () => void) => Rows) => {
 				let closed = false;
-				const component = builder({ requestRender() {} }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, () => { closed = true; });
+				const component = builder({ requestRender() {}, size: () => ({ columns: 140, rows: 40 }) }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, () => { closed = true; });
 				const select = (label: string, occurrence = 1): void => {
 					let found = 0;
 					for (let index = 0; index < 150; index++) {
@@ -426,11 +428,12 @@ async function openWithPstack(installed: boolean, drive: (page: { render(): stri
 		events: { emit: (_channel: string, value: never) => events.push(value) },
 	} as unknown as Parameters<typeof openSettings>[0];
 	const ctx = {
+		mode: "tui",
 		cwd: project,
 		hasUI: true,
 		ui: {
-			custom: async (builder: (tui: unknown, theme: unknown, keybindings: unknown, done: () => void) => Component) => {
-				const component = builder({ requestRender() {} }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, () => {});
+			custom: async (builder: (ui: { requestRender(): void; size(): { columns: number; rows: number } }, theme: unknown, keybindings: unknown, done: () => void) => Rows) => {
+				const component = builder({ requestRender() {}, size: () => ({ columns: 140, rows: 40 }) }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, () => {});
 				const goTo = (label: string): void => {
 					for (let index = 0; index < 150; index++) {
 						if (component.render(140).join("\n").includes(`> ${label}`)) return;

@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
-import { getEditorTheme, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { Editor, matchesKey, truncateToWidth, visibleWidth, type Component } from "@oh-my-pi/pi-tui";
+import { type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { truncate as truncateToWidth, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { parseFrameSequenceAsset, type FrameSequence } from "@codesook/omp-shared-display/client";
 import {
 	CODESOOK_OMP_CONFIG_CHANGED,
 	readCodesookOmpConfig,
 	writeTextFileAtomically,
 } from "@codesook/omp-shared-display/config-store";
-import { buildTimedSpinnerFrames, HOST_SPINNER_FRAME_MS } from "@codesook/omp-prompt-border-style/src/main.ts";
+import { buildTimedSpinnerFrames, HOST_SPINNER_FRAME_MS } from "@codesook/omp-prompt-border-style/src/config.ts";
 import { parseContextRailGlyphAsset } from "@codesook/omp-prompt-border-style/src/context-rail.ts";
 
 export type GlyphSurface = "prompt-glyph" | "prompt-spinner" | "context-rail" | "shared-display";
@@ -28,6 +28,37 @@ type Loaded = { state: "ok" | "missing" | "error"; sequence: FrameSequence | und
 const MAX_LIST_PREVIEW_ROWS = 8;
 // The TUI delivers a whole bracketed paste as one input chunk (pi-tui terminal.ts).
 const PASTE = /^\x1b\[200~([\s\S]*?)\x1b\[201~/u;
+const KEY_ALIASES: Record<string, readonly string[]> = {
+	escape: ["\x1b", "\x1b[27u"],
+	enter: ["\r", "\n", "\x1b[13u"],
+	up: ["\x1b[A", "\x1bOA", "\x1b[57352u"],
+	down: ["\x1b[B", "\x1bOB", "\x1b[57353u"],
+	left: ["\x1b[D", "\x1bOD", "\x1b[57350u"],
+	right: ["\x1b[C", "\x1bOC", "\x1b[57351u"],
+	home: ["\x1b[H", "\x1b[1~", "\x1b[57358u"],
+	end: ["\x1b[F", "\x1b[4~", "\x1b[57359u"],
+	pageUp: ["\x1b[5~", "\x1b[57360u"],
+	pageDown: ["\x1b[6~", "\x1b[57361u"],
+	delete: ["\x1b[3~", "\x1b[57349u"],
+	backspace: ["\x7f", "\b", "\x1b[127u"],
+	space: [" "],
+	"ctrl+s": ["\x13"],
+	"ctrl+r": ["\x12"],
+};
+
+function isKey(data: string, name: string): boolean {
+	return KEY_ALIASES[name]?.includes(data) ?? data.toLowerCase() === name.toLowerCase();
+}
+
+
+function visibleEditorLine(text: string, cursor: number, width: number): string {
+	const chars = Array.from(text);
+	const caret = cursor === chars.length ? "▏" : `\x1b[7m${chars[cursor]}\x1b[0m`;
+	let start = 0;
+	while (start < cursor && visibleWidth(chars.slice(start, cursor).join("") + caret) > width) start++;
+	const visible = chars.slice(start, cursor).join("") + caret + chars.slice(cursor + (cursor < chars.length ? 1 : 0)).join("");
+	return visible;
+}
 
 function frameWidth(frame: readonly string[]): number {
 	return Math.max(0, ...frame.map(row => visibleWidth(row)));
@@ -82,14 +113,14 @@ function readTarget(target: GlyphTarget): Loaded {
 }
 
 export function createGlyphStudio(options: {
-	tui: { requestRender(): void; terminal?: { rows?: number } };
+	tui: { requestRender(): void; size(): { rows: number } };
 	theme: Theme;
 	targets: readonly GlyphTarget[];
 	onSaved(target: GlyphTarget): string | undefined;
 	onClose(): void;
-}): Component & { dispose(): void } {
+}): { render(width: number): string[]; handleInput(data: string): void; invalidate(): void; dispose(): void } {
 	const { tui, theme, targets } = options;
-	const termRows = tui.terminal?.rows ?? 24;
+	const termRows = tui.size().rows;
 	const dim = (text: string): string => theme.fg("dim", text);
 	let view: View = "list";
 	let targetIndex = 0;
@@ -105,14 +136,21 @@ export function createGlyphStudio(options: {
 	let confirmDiscard = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const summaries = new Map<GlyphTarget, Loaded>();
+	let editorText = "";
+	let editorCursor = 0;
 
-	const editor = new Editor(getEditorTheme());
-	editor.disableSubmit = true;
-	editor.setMaxHeight(Math.max(4, Math.min(12, termRows - 16)));
-	editor.onChange = text => {
-		// Blank rows cannot be stored inside a frame: a blank line separates frames in the file.
-		if (view === "edit") frames[sel] = text.split("\n").filter(row => row.trim().length > 0);
-	};
+	function updateEditor(): void {
+		if (view === "edit") frames[sel] = editorText.split("\n").filter(row => row.trim().length > 0);
+	}
+
+	function insertEditorText(text: string): void {
+		const chars = Array.from(editorText);
+		const inserted = Array.from(text);
+		chars.splice(editorCursor, 0, ...inserted);
+		editorText = chars.join("");
+		editorCursor += inserted.length;
+		updateEditor();
+	}
 
 	const current = (): GlyphTarget => targets[targetIndex]!;
 	const oneRow = (): boolean => current().surface !== "shared-display";
@@ -233,22 +271,21 @@ export function createGlyphStudio(options: {
 	function backToList(): void {
 		view = "list";
 		notice = "";
-		editor.focused = false;
 		stopTimer();
 		origin = Date.now();
 	}
+
 
 	function startEdit(): void {
 		view = "edit";
 		playing = false;
 		stopTimer();
-		editor.setText(frames[sel]!.join("\n"));
-		editor.focused = true;
+		editorText = frames[sel]!.join("\n");
+		editorCursor = Array.from(editorText).length;
 	}
 
 	function finishEdit(): void {
 		view = "frames";
-		editor.focused = false;
 		if (frames[sel]?.length === 0) {
 			frames.splice(sel, 1);
 			sel--;
@@ -286,13 +323,12 @@ export function createGlyphStudio(options: {
 		const parsed = parseFrameSequenceAsset(text);
 		if (!parsed) return;
 		if (view === "edit" && parsed.frames.length === 1 && parsed.fps === undefined) {
-			editor.insertText(parsed.frames[0]!.join("\n"));
+			insertEditorText(parsed.frames[0]!.join("\n"));
 			return;
 		}
 		frames = parsed.frames.map(frame => [...frame]);
 		if (parsed.fps !== undefined) fps = parsed.fps;
 		view = "frames";
-		editor.focused = false;
 		sel = 0;
 		playing = true;
 		origin = Date.now();
@@ -395,8 +431,16 @@ export function createGlyphStudio(options: {
 		}
 		out.push(`  ${theme.bold("Preview")}  ${status}`);
 		if (view === "edit") {
-			const rows = editor.render(Math.max(1, width - 4)).map(row => `  ${row}`);
-			out.push(...rows, ...Array.from({ length: Math.max(0, height + 2 - rows.length) }, () => ""));
+			const lines = editorText.split("\n");
+			const charsBeforeCursor = Array.from(editorText).slice(0, editorCursor);
+			const cursorLine = charsBeforeCursor.filter(char => char === "\n").length;
+			const cursorColumn = charsBeforeCursor.length - charsBeforeCursor.lastIndexOf("\n") - 1;
+			out.push(
+				...lines.map((line, index) =>
+					`  ${visibleEditorLine(line, index === cursorLine ? cursorColumn : Array.from(line).length, Math.max(1, width - 4))}`,
+				),
+				...Array.from({ length: Math.max(0, height + 2 - lines.length) }, () => ""),
+			);
 		} else out.push("", ...previewRows(frame, height), "");
 		out.push(`  ${theme.bold("Frames")}   ${frameStrip(width - 11)}`);
 		out.push(`  ${theme.bold("Speed")}    ${speed}${view === "frames" ? dim("  ↑↓ to change") : ""}`);
@@ -417,30 +461,30 @@ export function createGlyphStudio(options: {
 	}
 
 	function handleFrameKey(data: string): boolean {
-		if (matchesKey(data, "escape")) {
+		if (isKey(data, "escape")) {
 			if (isDirty() && !confirmDiscard) {
 				confirmDiscard = true;
 				setNotice("Unsaved changes: Esc again to discard, Ctrl+S to save.");
 				return true;
 			}
 			backToList();
-		} else if (matchesKey(data, "left")) select(sel - 1);
-		else if (matchesKey(data, "right")) select(sel + 1);
-		else if (matchesKey(data, "enter") || data === "\r") {
+		} else if (isKey(data, "left")) select(sel - 1);
+		else if (isKey(data, "right")) select(sel + 1);
+		else if (isKey(data, "enter")) {
 			if (frames.length === 0) addFrame();
 			else startEdit();
-		} else if (matchesKey(data, "a")) addFrame();
-		else if (matchesKey(data, "d") && frames.length > 0) {
+		} else if (isKey(data, "a")) addFrame();
+		else if (isKey(data, "d") && frames.length > 0) {
 			frames.splice(sel + 1, 0, [...frames[sel]!]);
 			sel++;
-		} else if (matchesKey(data, "x") || matchesKey(data, "delete") || matchesKey(data, "backspace")) {
+		} else if (isKey(data, "x") || isKey(data, "delete") || isKey(data, "backspace")) {
 			frames.splice(sel, 1);
 			sel = Math.max(0, Math.min(sel, frames.length - 1));
-		} else if (matchesKey(data, "[")) moveFrame(-1);
-		else if (matchesKey(data, "]")) moveFrame(1);
-		else if (matchesKey(data, "up") || matchesKey(data, "+") || matchesKey(data, "=")) stepFps(1);
-		else if (matchesKey(data, "down") || matchesKey(data, "-")) stepFps(-1);
-		else if (matchesKey(data, "space")) {
+		} else if (isKey(data, "[")) moveFrame(-1);
+		else if (isKey(data, "]")) moveFrame(1);
+		else if (isKey(data, "up") || isKey(data, "+") || isKey(data, "=")) stepFps(1);
+		else if (isKey(data, "down") || isKey(data, "-")) stepFps(-1);
+		else if (isKey(data, "space")) {
 			playing = !playing;
 			origin = Date.now();
 		}
@@ -454,20 +498,20 @@ export function createGlyphStudio(options: {
 		dispose: stopTimer,
 		render(width: number): string[] {
 			const out = view === "list" ? renderList() : renderFrames(width);
-			return out.map(row => truncateToWidth(row, width));
+			return out.map(row => row.length === 0 ? "" : truncateToWidth(row, width));
 		},
 		handleInput(data: string): void {
 			if (view === "list") {
-				if (matchesKey(data, "escape")) {
+				if (isKey(data, "escape")) {
 					options.onClose();
 					return;
 				}
 				const before = targetIndex;
-				if (matchesKey(data, "up")) targetIndex--;
-				else if (matchesKey(data, "down")) targetIndex++;
-				else if (matchesKey(data, "pageUp")) targetIndex -= 5;
-				else if (matchesKey(data, "pageDown")) targetIndex += 5;
-				else if (matchesKey(data, "enter") || data === "\r") openTarget();
+				if (isKey(data, "up")) targetIndex--;
+				else if (isKey(data, "down")) targetIndex++;
+				else if (isKey(data, "pageUp")) targetIndex -= 5;
+				else if (isKey(data, "pageDown")) targetIndex += 5;
+				else if (isKey(data, "enter")) openTarget();
 				targetIndex = Math.min(targets.length - 1, Math.max(0, targetIndex));
 				if (view === "list" && targetIndex !== before) {
 					stopTimer();
@@ -480,17 +524,56 @@ export function createGlyphStudio(options: {
 			let keepDiscard = false;
 			const pasted = PASTE.exec(data);
 			if (pasted) paste(pasted[1]!);
-			else if (matchesKey(data, "ctrl+s")) {
+			else if (isKey(data, "ctrl+s")) {
 				if (view === "edit") finishEdit();
 				save();
-			} else if (matchesKey(data, "ctrl+r")) {
+			} else if (isKey(data, "ctrl+r")) {
 				if (view === "edit") finishEdit();
 				loadTarget(current());
 				setNotice("Reverted to file.");
 			} else if (view === "edit") {
-				if (matchesKey(data, "escape") || (oneRow() && (matchesKey(data, "enter") || data === "\r"))) finishEdit();
-				else if (matchesKey(data, "enter") || data === "\r") editor.insertText("\n");
-				else editor.handleInput(data);
+				if (isKey(data, "escape") || (oneRow() && isKey(data, "enter"))) finishEdit();
+				else if (isKey(data, "enter")) insertEditorText("\n");
+				else if (isKey(data, "left")) editorCursor = Math.max(0, editorCursor - 1);
+				else if (isKey(data, "right")) editorCursor = Math.min(Array.from(editorText).length, editorCursor + 1);
+				else if (isKey(data, "home")) {
+					const chars = Array.from(editorText);
+					editorCursor = chars.lastIndexOf("\n", editorCursor - 1) + 1;
+				} else if (isKey(data, "end")) {
+					const chars = Array.from(editorText);
+					const lineEnd = chars.indexOf("\n", editorCursor);
+					editorCursor = lineEnd < 0 ? chars.length : lineEnd;
+				} else if (isKey(data, "up") || isKey(data, "down")) {
+					const chars = Array.from(editorText);
+					const lineStart = chars.lastIndexOf("\n", editorCursor - 1) + 1;
+					const separator = chars.indexOf("\n", editorCursor);
+					const lineEnd = separator < 0 ? chars.length : separator;
+					const column = editorCursor - lineStart;
+					if (isKey(data, "up") && lineStart > 0) {
+						const previousEnd = lineStart - 1;
+						const previousStart = chars.lastIndexOf("\n", previousEnd - 1) + 1;
+						editorCursor = previousStart + Math.min(column, previousEnd - previousStart);
+					} else if (isKey(data, "down") && lineEnd < chars.length) {
+						const nextStart = lineEnd + 1;
+						const nextSeparator = chars.indexOf("\n", nextStart);
+						const nextEnd = nextSeparator < 0 ? chars.length : nextSeparator;
+						editorCursor = nextStart + Math.min(column, nextEnd - nextStart);
+					}
+				} else if (data === "\x01") editorCursor = 0;
+				else if (data === "\x05") editorCursor = Array.from(editorText).length;
+				else if (isKey(data, "backspace")) {
+					if (editorCursor > 0) {
+						const chars = Array.from(editorText);
+						chars.splice(--editorCursor, 1);
+						editorText = chars.join("");
+						updateEditor();
+					}
+				} else if (isKey(data, "delete")) {
+					const chars = Array.from(editorText);
+					chars.splice(editorCursor, 1);
+					editorText = chars.join("");
+					updateEditor();
+				} else if (data.length > 0 && !data.includes("\x1b") && !/^[\x00-\x1f\x7f]+$/u.test(data)) insertEditorText(data);
 			} else keepDiscard = handleFrameKey(data);
 			if (!keepDiscard) confirmDiscard = false;
 			if (view === "frames" && !playing) stopTimer();
@@ -519,9 +602,9 @@ export async function openGlyphStudio(
 	configPath: string,
 ): Promise<void> {
 	await ctx.ui.custom<void>(
-		(tui, theme, _kb, done) =>
+		(ui, theme, _kb, done) =>
 			createGlyphStudio({
-				tui,
+				tui: ui,
 				theme,
 				targets,
 				onSaved: () => emitLiveReload(pi, configPath),
