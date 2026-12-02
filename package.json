@@ -1,6 +1,6 @@
 {
   "name": "omp-plugins",
-  "version": "0.5.20",
+  "version": "0.5.21",
   "private": true,
   "description": "Monorepo for standalone oh-my-pi plugins installable from GitHub or publishable as separate packages.",
   "workspaces": [
