@@ -1,6 +1,6 @@
 {
   "name": "@codesook/omp-shared-display",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "type": "module",
   "description": "Opt-in shared status display host and EventBus client for oh-my-pi",
   "license": "MIT",
@@ -29,12 +29,12 @@
     "./instruction-mode": "./src/instruction-mode.ts"
   },
   "peerDependencies": {
-    "@oh-my-pi/pi-coding-agent": ">=18.2.8",
-    "@oh-my-pi/pi-tui": ">=18.2.8"
+    "@oh-my-pi/pi-coding-agent": ">=19.4.0",
+    "@oh-my-pi/pi-tui": ">=19.4.0"
   },
   "devDependencies": {
-    "@oh-my-pi/pi-coding-agent": "18.2.8",
-    "@oh-my-pi/pi-tui": "18.2.8",
+    "@oh-my-pi/pi-coding-agent": "19.4.0",
+    "@oh-my-pi/pi-tui": "19.4.0",
     "bun-types": "latest",
     "typescript": "latest"
   },

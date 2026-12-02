@@ -7,6 +7,7 @@ import sharedDisplayExtension, {
 	connectSharedDisplay,
 	composeDisplayRows,
 	DEFAULT_SHARED_DISPLAY_CONFIG,
+	openSharedDisplayConfigDialog,
 	normalizeSharedDisplayConfig,
 	validateSharedDisplayConfig,
 	parseSharedDisplayMessage,
@@ -21,7 +22,7 @@ import type {
 	ResolvedPalette,
 } from "./index.ts";
 
-type HarnessTheme = { getColorHex(name: string): string; getBgHex(name: string): string };
+type HarnessTheme = { depth: string; hex(name: string): string };
 
 function makeHostHarness(
 	enabled = true,
@@ -32,6 +33,7 @@ function makeHostHarness(
 		palette?: SharedDisplayPalette;
 		layout?: SharedDisplayLayout;
 		theme?: HarnessTheme;
+		widgetPlacement?: SharedDisplayConfig["widgetPlacement"];
 	} = {},
 ) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-display-host-"));
@@ -44,6 +46,7 @@ function makeHostHarness(
 			...(display.style === undefined ? {} : { style: display.style }),
 			...(display.palette === undefined ? {} : { palette: display.palette }),
 			...(display.layout === undefined ? {} : { layout: display.layout }),
+			...(display.widgetPlacement === undefined ? {} : { widgetPlacement: display.widgetPlacement }),
 		},
 		configPath,
 	);
@@ -62,24 +65,34 @@ function makeHostHarness(
 		},
 	};
 	const handlers: Record<string, (event: unknown, context: unknown) => void> = {};
-	let widget: { render(width: number): readonly string[] } | undefined;
+	let tick: (() => void) | undefined;
+	let repaints = 0;
+	let widget: { render(width: number): readonly string[]; dispose?(): void } | undefined;
+	const placements: string[] = [];
 	const context = {
 		hasUI,
 		ui: {
-			setWidget(_key: string, factory: ((tui: { requestComponentRender(): void }) => typeof widget) | undefined) {
-				widget = factory?.({ requestComponentRender() {} });
+			setWidget(_key: string, factory: ((ui: { requestRender(): void }) => typeof widget) | undefined, options?: { placement?: string }) {
+				if (factory) placements.push(options?.placement ?? "");
+				widget?.dispose?.();
+				widget = factory?.({ requestRender() { repaints += 1; } });
 			},
 			setStatus(_key: string, _text: string | undefined) {},
 			notify() {},
 			theme: display.theme,
 		},
 		sessionManager: { getBranch() { return [{ type: "custom", customType: "ponytail-mode", data: { mode: "ultra" } }]; } },
-		setInterval() { throw new Error("Static sources must not start a timer"); },
-		clearTimer() {},
+		setInterval(callback: () => void) { tick = callback; return 1; },
+		clearTimer() { tick = undefined; },
 	};
 	return {
 		events,
 		messages,
+		configPath,
+		get repaints() { return repaints; },
+		tick() { tick?.(); },
+		get timerActive() { return tick !== undefined; },
+		placements,
 		load() {
 			sharedDisplayExtension({
 				events,
@@ -157,6 +170,39 @@ describe("Shared Display host presence", () => {
 		});
 	}
 
+	it("repaints animated segments and stops the host timer when the last segment is removed", () => {
+		const host = makeHostHarness();
+		try {
+			host.load();
+			host.start();
+			const producer = connectSharedDisplay(host.events, "headroom");
+			producer.publish({ frames: [["A"], ["B"]], fps: 2 });
+			expect(host.timerActive).toBe(true);
+			const before = host.repaints;
+			host.tick();
+			expect(host.repaints).toBeGreaterThan(before);
+			producer.dispose();
+			expect(host.rows()).toEqual([]);
+			expect(host.timerActive).toBe(false);
+		} finally {
+			host.close();
+		}
+	});
+	it("mounts the single composed widget at its configured placement", () => {
+		const host = makeHostHarness(true, true, DEFAULT_SHARED_DISPLAY_CONFIG.order, { widgetPlacement: "aboveEditor" });
+		try {
+			host.load();
+			host.start();
+			const producer = connectSharedDisplay(host.events, "headroom");
+			producer.publish({ frames: [["H"]] });
+			expect(host.placements).toEqual(["aboveEditor"]);
+			expect(host.rows()).toEqual(["H"]);
+			producer.dispose();
+			expect(host.rows()).toEqual([]);
+		} finally {
+			host.close();
+		}
+	});
 	for (const [enabled, hasUI] of [[false, true], [true, false]]) {
 		it(`keeps host unavailable when enabled=${enabled}, hasUI=${hasUI}`, () => {
 			const host = makeHostHarness(enabled, hasUI);
@@ -177,7 +223,8 @@ describe("Shared Display host presence", () => {
 
 describe("Shared Display powerline style", () => {
 	const theme: HarnessTheme = {
-		getColorHex: name =>
+		depth: "truecolor",
+		hex: name =>
 			({
 				statusLineModel: "#ff0000",
 				statusLinePath: "#00ff00",
@@ -185,8 +232,8 @@ describe("Shared Display powerline style", () => {
 				statusLineContext: "#ffff00",
 				statusLineSpend: "#ff00ff",
 				statusLineDirty: "#00ffff",
+				statusLineBg: "#101010",
 			})[name] ?? "#000000",
-		getBgHex: () => "#101010",
 	};
 	const FG = "\x1b[38;2;16;16;16m";
 
@@ -220,7 +267,7 @@ describe("Shared Display powerline style", () => {
 	it("renders the plain separator-joined row when the theme lacks true colors", () => {
 		const host = makeHostHarness(true, true, ["headroom", "rtk"], {
 			style: "powerline",
-			theme: { getColorHex: () => "ansi-256", getBgHex: () => "ansi-256" },
+			theme: { depth: "256", hex: () => "ansi-256" },
 		});
 		try {
 			const dispose = publishHeadroomAndRtk(host);
@@ -248,7 +295,8 @@ describe("Shared Display powerline style", () => {
 
 describe("Shared Display palettes", () => {
 	const theme: HarnessTheme = {
-		getColorHex: name =>
+		depth: "truecolor",
+		hex: name =>
 			({
 				statusLineModel: "#ff0000",
 				statusLinePath: "#00ff00",
@@ -256,8 +304,8 @@ describe("Shared Display palettes", () => {
 				statusLineContext: "#ffff00",
 				statusLineSpend: "#ff00ff",
 				statusLineDirty: "#00ffff",
+				statusLineBg: "#101010",
 			})[name] ?? "#000000",
-		getBgHex: () => "#101010",
 	};
 	const RESET = "\x1b[0m";
 	const fg = (r: number, g: number, b: number) => `\x1b[38;2;${r};${g};${b}m`;
@@ -342,7 +390,7 @@ describe("Shared Display palettes", () => {
 
 	it("renders uncolored plain by default when the theme lacks true colors", () => {
 		expect(
-			rowsFor({ theme: { getColorHex: () => "ansi-256", getBgHex: () => "ansi-256" } }),
+			rowsFor({ theme: { depth: "256", hex: () => "ansi-256" } }),
 		).toEqual(["\x1b[31mH\x1b[0m  R"]);
 	});
 
@@ -599,6 +647,52 @@ describe("Shared Display configuration", () => {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
+	it("edits a draft with public dialogs, reloads discarded changes, and applies only the validated draft", async () => {
+		const host = makeHostHarness();
+		try {
+			const choices = ["Layout", "vertical", "Reload from disk", "Horizontal separator", "Apply changes", "Horizontal separator", "Apply changes"];
+			const edits = ["bad\nseparator", " | "];
+			const titles: string[] = [];
+			const context = {
+				...host.context,
+				ui: {
+					...host.context.ui,
+					async select(title: string, options: readonly (string | { label: string })[]) {
+						titles.push(title);
+						const choice = choices.shift();
+						return options.map(option => typeof option === "string" ? option : option.label)
+							.find(label => label === choice || label.startsWith(`${choice}:`));
+					},
+					async editor() { return edits.shift(); },
+				},
+			};
+			const runtime = {
+				config: DEFAULT_SHARED_DISPLAY_CONFIG,
+				configPath: host.configPath,
+				snapshots: new Map(),
+				revisions: new Map(),
+				active: false,
+				mounted: false,
+			};
+			await openSharedDisplayConfigDialog(
+				runtime as unknown as Parameters<typeof openSharedDisplayConfigDialog>[0],
+				context as unknown as Parameters<typeof openSharedDisplayConfigDialog>[1],
+			);
+			const saved = JSON.parse(fs.readFileSync(host.configPath, "utf8")) as SharedDisplayConfig;
+			expect(saved.layout).toBe("horizontal");
+			expect(saved.horizontalSeparator).toBe(" | ");
+			expect(titles.some(title => title.includes("horizontalSeparator must be a single-line string"))).toBe(true);
+			expect(choices).toEqual([]);
+			choices.push("Layout", "vertical", "Cancel");
+			await openSharedDisplayConfigDialog(
+				runtime as unknown as Parameters<typeof openSharedDisplayConfigDialog>[0],
+				context as unknown as Parameters<typeof openSharedDisplayConfigDialog>[1],
+			);
+			expect(JSON.parse(fs.readFileSync(host.configPath, "utf8"))).toEqual(saved);
+		} finally {
+			host.close();
+		}
+	});
 	describe("Shared Display animation", () => {
 		it("animates configured frames while the agent is idle", () => {
 			const snapshots = new Map<"headroom", FrameSequence>([
@@ -662,7 +756,7 @@ describe("Shared Display configuration", () => {
 				ui: {
 					setWidget(key, content, options) {
 						widgets.push({ key, content, options });
-						widget = content?.({ requestComponentRender() {} });
+						widget = content?.({ requestRender() {} });
 					},
 					setStatus() {}, notify() {}
 				},
