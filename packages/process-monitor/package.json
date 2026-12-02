@@ -1,6 +1,6 @@
 {
 	"name": "@codesook/omp-process-monitor",
-	"version": "1.1.1",
+	"version": "1.1.2",
 	"type": "module",
 	"description": "/procs dashboard for processes and ports left running by oh-my-pi Agent Sessions",
 	"license": "MIT",
@@ -13,13 +13,13 @@
 	"exports": { ".": "./src/index.ts" },
 	"dependencies": { "@codesook/omp-shared-display": "^1.4.0" },
 	"peerDependencies": {
-		"@oh-my-pi/pi-coding-agent": ">=18.3.1",
-		"@oh-my-pi/pi-tui": ">=18.3.1"
+		"@oh-my-pi/pi-coding-agent": ">=19.4.0",
+		"@oh-my-pi/pi-tui": ">=19.4.0"
 	},
 	"devDependencies": {
 		"@codesook/omp-shared-display": "workspace:*",
-		"@oh-my-pi/pi-coding-agent": "18.3.1",
-		"@oh-my-pi/pi-tui": "18.3.1",
+		"@oh-my-pi/pi-coding-agent": "19.4.0",
+		"@oh-my-pi/pi-tui": "19.4.0",
 		"bun-types": "latest",
 		"typescript": "latest"
 	},

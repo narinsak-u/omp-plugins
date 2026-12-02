@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, wr
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { visibleWidth, type Component } from "@oh-my-pi/pi-tui";
+import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { CHANNEL, type SharedDisplayEvents } from "@codesook/omp-shared-display/client";
 import processMonitor, { REFRESH_MS, type Timers } from "./index.ts";
 
@@ -18,6 +18,7 @@ afterEach(() => {
 });
 
 const KEYS = { up: "\x1b[A", down: "\x1b[B", enter: "\r", escape: "\x1b", space: " ", k: "k" };
+type OverlayRows = { render(width: number): string[]; handleInput(data: string): void };
 
 /** One process of every origin: supervised (with a tag that must lose), tagged, internal, unknown, and a scope whose broker has exited. */
 function defaultWorld(): World {
@@ -62,7 +63,7 @@ function defaultWorld(): World {
 
 const SECRET = "SECRET_TOKEN=hunter2";
 
-function harness(options: { world?: World; home?: string; hasUI?: boolean; config?: unknown; session?: string; terminalRows?: number } = {}) {
+function harness(options: { world?: World; home?: string; hasUI?: boolean; config?: unknown; session?: string; terminalRows?: number; rejectConfirm?: boolean } = {}) {
 	const home = options.home ?? mkdtempSync(path.join(os.tmpdir(), "omp-process-monitor-"));
 	if (!options.home) directories.push(home);
 	const configPath = path.join(home, "config.json");
@@ -127,18 +128,23 @@ function harness(options: { world?: World; home?: string; hasUI?: boolean; confi
 	const confirms: { title: string; message: string }[] = [];
 	const selects: { title: string; options: unknown[] }[] = [];
 	const screens: string[][] = [];
-	const scripts: ((component: Component) => void)[] = [];
+	const scripts: ((component: OverlayRows) => void)[] = [];
 	const answers = { confirm: true, select: "Close all" as string | undefined };
 	/** Runs when the next select prompt is shown, before it answers: the world changes while the user decides. */
 	const onSelect: (() => void)[] = [];
 	const ui = {
 		notify: (text: string, level?: string) => { notifications.push({ text, level }); },
 		setStatus: (_key: string, text: string | undefined) => { statuses.push(text); },
-		confirm: async (title: string, message: string) => { log.push("confirm"); confirms.push({ title, message }); return answers.confirm; },
+		confirm: async (title: string, message: string) => {
+			log.push("confirm");
+			confirms.push({ title, message });
+			if (options.rejectConfirm) throw new Error("confirmation unavailable");
+			return answers.confirm;
+		},
 		select: async (title: string, choices: unknown[]) => { selects.push({ title, options: choices }); onSelect.shift()?.(); return answers.select; },
-		custom: <T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (value: T) => void) => Component): Promise<T> => {
+		custom: <T>(factory: (ui: unknown, theme: unknown, keys: unknown, done: (value: T) => void) => OverlayRows): Promise<T> => {
 			const { promise, resolve } = Promise.withResolvers<T>();
-			const component = factory({ requestRender() {}, terminal: { rows: options.terminalRows ?? 40 } }, { fg: (c: string, t: string) => `<${c}>${t}</${c}>`, bold: (t: string) => `<b>${t}</b>` }, {}, resolve);
+			const component = factory({ requestRender() {}, size: () => ({ rows: options.terminalRows ?? 40 }) }, { fg: (c: string, t: string) => `<${c}>${t}</${c}>`, bold: (t: string) => `<b>${t}</b>` }, {}, resolve);
 			screens.push([...component.render(120)]);
 			scripts.shift()?.(component);
 			return promise;
@@ -194,13 +200,13 @@ function parseListing(text: string): Map<number, { group: string; path?: string;
 }
 
 /** The overlay line of `pid`, still carrying the fake theme's tags. */
-const overlayRow = (component: Component, pid: number, width = 120): string => {
+const overlayRow = (component: OverlayRows, pid: number, width = 120): string => {
 	const row = component.render(width).find(line => new RegExp(`^[› ]\\s+${pid}\\s`).test(plain(line)));
 	if (!row) throw new Error(`no overlay row for pid ${pid}`);
 	return row;
 };
 
-function moveTo(component: Component, pid: number): void {
+function moveTo(component: OverlayRows, pid: number): void {
 	for (let step = 0; step < 40; step++) {
 		const cursor = component.render(120).map(plain).find(line => line.startsWith("›"));
 		if (cursor && new RegExp(`^›\\s+${pid}\\s`).test(cursor)) return;
@@ -443,6 +449,17 @@ test("declining the confirmation sends no signal", async () => {
 	expect(h.confirms).toHaveLength(1);
 	expect(killsIn(h)).toEqual([]);
 });
+test("a rejected confirmation sends no signal", async () => {
+	const h = harness({ hasUI: true, rejectConfirm: true });
+	h.scripts.push(component => {
+		moveTo(component, 120);
+		component.handleInput?.(KEYS.k);
+	});
+	await expect(h.runProcs()).rejects.toThrow("confirmation unavailable");
+	expect(h.confirms).toHaveLength(1);
+	expect(killsIn(h)).toEqual([]);
+});
+
 
 test("a failed kill is reported with the reason, in a notification and in the reopened overlay", async () => {
 	const world = defaultWorld();

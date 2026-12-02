@@ -1,4 +1,5 @@
-import { matchesKey, truncateToWidth, visibleWidth, type Component } from "@oh-my-pi/pi-tui";
+import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
+import { truncate as truncateToWidth, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { isKillable, isStopCandidate, standingOf, stopCandidatePortCount, type Origin, type ProcessGroup, type SessionInfo, type Snapshot, type Standing, type TrackedProcess } from "./snapshot.ts";
 
 /** Only names in OMP's theme colour set: `Theme.fg` throws on anything else. */
@@ -14,6 +15,7 @@ const MIN_NAME_WIDTH = 4;
 const MIN_TITLE_WIDTH = 8;
 const MAX_TITLE_WIDTH = 40;
 const MAX_PORTS_WIDTH = 16;
+type OverlayRows = { render(width: number): string[]; handleInput(data: string): void };
 const MIN_BODY_HEIGHT = 5;
 const GAP = "  ";
 
@@ -220,9 +222,9 @@ export function procsOverlay(
 	currentSession: string | undefined,
 	state: ViewState,
 	done: (choice: ProcsChoice) => void,
-	tui: { requestRender(): void; terminal: { rows: number } },
+	tui: { requestRender(): void; size(): { rows: number } },
 	theme: Painter,
-): Component {
+): OverlayRows {
 	let top = 0;
 	state.cursor ??= itemsOf(snapshot, state).find(item => item.row)?.key;
 	const selected = (): number => Math.max(0, itemsOf(snapshot, state).findIndex(item => item.key === state.cursor));
@@ -231,7 +233,7 @@ export function procsOverlay(
 			const items = itemsOf(snapshot, state);
 			// Title, summary and a blank line, the table header, the notes, the notice, then a blank line and the key hint.
 			const chrome = 3 + (snapshot.processes.length > 0 ? 1 : 0) + snapshot.notes.length + (state.notice ? 1 : 0) + 2;
-			const room = (paneHeight: number): number => Math.max(1, tui.terminal.rows - chrome - paneHeight);
+			const room = (paneHeight: number): number => Math.max(1, tui.size().rows - chrome - paneHeight);
 			const pane = items.length > 0 && room(DETAIL_HEIGHT) >= MIN_BODY_HEIGHT ? DETAIL_HEIGHT : 0;
 			// The scroll line takes one row of the room when the items do not all fit.
 			const height = items.length > room(pane) ? Math.max(1, room(pane) - 1) : room(pane);
@@ -280,13 +282,14 @@ export function procsOverlay(
 		handleInput(data: string): void {
 			const items = itemsOf(snapshot, state);
 			const item = items[selected()];
-			if (matchesKey(data, "enter") || matchesKey(data, "escape")) return done({ kind: "close" });
-			if (matchesKey(data, "up") || matchesKey(data, "down")) {
-				state.cursor = items[Math.min(items.length - 1, Math.max(0, selected() + (matchesKey(data, "up") ? -1 : 1)))]?.key;
+			const key = decodeKey(data, { kitty: true, backspaceIsCtrl: false })?.id;
+			if (key === "enter" || key === "escape") return done({ kind: "close" });
+			if (key === "up" || key === "down") {
+				state.cursor = items[Math.min(items.length - 1, Math.max(0, selected() + (key === "up" ? -1 : 1)))]?.key;
 				state.notice = undefined;
-			} else if ((matchesKey(data, "space") || matchesKey(data, "tab")) && item && !item.row) {
+			} else if ((key === "space" || key === "tab") && item && !item.row) {
 				if (!state.expanded.delete(item.group.id)) state.expanded.add(item.group.id);
-			} else if ((matchesKey(data, "k") || matchesKey(data, "backspace")) && item?.row) {
+			} else if ((key === "k" || key === "backspace") && item?.row) {
 				if (isKillable(item.row)) return done({ kind: "kill", pid: item.row.pid });
 				state.notice = "Not started by OMP as far as can be proven: view-only.";
 			} else {
@@ -294,6 +297,5 @@ export function procsOverlay(
 			}
 			tui.requestRender();
 		},
-		invalidate() {},
 	};
 }

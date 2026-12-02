@@ -182,7 +182,7 @@ export default function processMonitorExtension(pi: ExtensionAPI, options: Proce
 		}
 		const state: ViewState = { expanded: new Set() };
 		for (;;) {
-			const choice = await ctx.ui.custom<ProcsChoice>((tui, theme, _keys, done) => procsOverlay(snapshot, currentSession, state, done, tui, theme), { overlay: true });
+			const choice = await ctx.ui.custom<ProcsChoice>((ui, theme, _keys, done) => procsOverlay(snapshot, currentSession, state, done, ui, theme), { overlay: true });
 			if (choice?.kind !== "kill") return;
 			const target = snapshot.processes.find(process => process.pid === choice.pid);
 			if (!target) return;
