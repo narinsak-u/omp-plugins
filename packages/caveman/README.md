@@ -16,7 +16,7 @@ As a published package:
 omp plugin install npm:@codesook/omp-caveman
 ```
 
-The package is opt-in in the repository feature manifest. It requires OMP and pi-tui `>=18.1.16`.
+The package is opt-in in the repository feature manifest. It requires OMP and pi-tui `>=19.4.0`.
 
 ## Modes and commands
 
@@ -38,7 +38,7 @@ Cancelling the menu does not load or migrate config, seed glyphs, or append a se
 
 Typing exactly `stop caveman` or `normal mode` (case-insensitive, trailing punctuation ignored) as a user message turns Caveman off for the session, like `/caveman off`. Messages sent by extensions are ignored. `/caveman status` marks the default as overridden when an explicit session mode differs from it.
 
-A subagent follows the session that spawned it (needs OMP 18.3.2+ for `ctx.agent`; older hosts skip inheritance): it starts at its parent's current mode, including `off`, and records that mode as its own `caveman-mode` entry. Children of different parents never mix, and a nested subagent follows its direct parent. A subagent whose parent is gone falls back to the saved default. `/new` and branching in the parent do not affect running children.
+A subagent follows the session that spawned it: it starts at its parent's current mode, including `off`, and records that mode as its own `caveman-mode` entry. Children of different parents never mix, and a nested subagent follows its direct parent. A subagent whose parent is gone falls back to the saved default. `/new` and branching in the parent do not affect running children.
 
 Ponytail's subagent default is not inherited: Ponytail reads its default at its own `session_start` and exposes no per-session hook, so Caveman cannot set it safely.
 
