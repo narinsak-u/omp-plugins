@@ -17,6 +17,15 @@ function frontmatter(file: string): Record<string, string> {
 	);
 }
 
+describe("standalone OMP compatibility", () => {
+	it("requires the OMP 19.4 host APIs without replacing the root extension", () => {
+		expect(manifest.peerDependencies["@oh-my-pi/pi-ai"]).toBe(">=19.4.0");
+		expect(manifest.peerDependencies["@oh-my-pi/pi-coding-agent"]).toBe(">=19.4.0");
+		expect(manifest.devDependencies["@oh-my-pi/pi-ai"]).toBe("19.4.0");
+		expect(manifest.devDependencies["@oh-my-pi/pi-coding-agent"]).toBe("19.4.0");
+		expect(manifest.omp.extensions).toEqual(["./src/index.ts"]);
+	});
+});
 describe("discovery contract", () => {
 	it("carries an omp key so OMP does not skip the package root", () => {
 		expect(manifest.omp.extensions).toEqual(["./src/index.ts"]);
