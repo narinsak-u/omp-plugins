@@ -2,8 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import type { Component } from "@oh-my-pi/pi-tui";
+import type { ExtensionAPI, ExtensionContext, ExtensionRows } from "@oh-my-pi/pi-coding-agent";
 import type { SharedDisplayEvents } from "@codesook/omp-shared-display/client";
 import beadsExtension from "./index";
 
@@ -112,18 +111,21 @@ function fixture(rows = 20) {
 
 	const footer: (string | undefined)[] = [];
 	const notifications: { text: string; level: string }[] = [];
-	let overlay: Component | undefined;
+	let customCalls = 0;
+	let overlay: ExtensionRows | undefined;
 	let selection: string | undefined;
 	const session = {
 		cwd: project,
+		mode: "tui",
 		hasUI: true,
 		ui: {
 			select: async () => selection,
 			setStatus: (_key: string, text?: string) => { footer.push(text); },
 			notify: (text: string, level: string) => { notifications.push({ text, level }); },
-			custom: (factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => Component) => {
+			custom: (factory: (ui: unknown, theme: unknown, keys: unknown, done: () => void) => ExtensionRows) => {
+				customCalls += 1;
 				const { promise, resolve } = Promise.withResolvers<void>();
-				overlay = factory({ requestRender() {}, terminal: { rows } }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}, resolve);
+				overlay = factory({ requestRender() {}, size: () => ({ columns: 200, rows }) }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}, resolve);
 				return promise;
 			},
 		},
@@ -140,6 +142,8 @@ function fixture(rows = 20) {
 		current: () => footer.at(-1),
 		setCwd: (cwd: string) => { session.cwd = cwd; },
 		setHasUI: (value: boolean) => { session.hasUI = value; },
+		setMode: (mode: string) => { session.mode = mode; },
+		customCalls: () => customCalls,
 		select: (label: string | undefined) => { selection = label; },
 		globalConfig: (display: unknown) => writeFileSync(globalConfig, JSON.stringify({ version: 1, display, behavior: {} })),
 		projectConfig: (value: unknown) => { mkdirSync(path.join(project, ".omp"), { recursive: true }); writeFileSync(path.join(project, ".omp", "codesook-omp.json"), JSON.stringify(value)); },
@@ -339,6 +343,8 @@ test("the tasks overlay renders the board, truncates to width, scrolls, and clos
 	expect(f.overlayText(24)).toContain("…");
 
 	f.input("x");
+	f.input("\x03");
+	expect(f.overlayText()).toContain("Beads Tasks");
 	f.input("\r");
 	await closed;
 });
@@ -372,6 +378,19 @@ test("the tasks overlay re-queries on the change signal while open and stops aft
 	await waitFor(() => f.spawns("status") === 3, "the segment refresh");
 	expect(f.spawns("list")).toBe(listsAtOpen + 1);
 	f.assertReadOnly();
+});
+
+test("RPC mode uses notifications instead of mounting TUI overlays", async () => {
+	const f = fixture();
+	f.seedBoard();
+	await f.hook("session_start");
+	f.setMode("rpc");
+
+	await f.command("status");
+	expect(f.notifications.at(-1)?.text).toContain("Integration Project:");
+	await f.command("tasks");
+	expect(f.notifications.at(-1)).toEqual({ text: BOARD_TEXT, level: "info" });
+	expect(f.customCalls()).toBe(0);
 });
 
 test("the tasks view distinguishes an empty board from load errors and non-ready states", async () => {

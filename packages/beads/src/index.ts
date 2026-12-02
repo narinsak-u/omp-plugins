@@ -2,8 +2,9 @@ import { existsSync, lstatSync, readdirSync, watch } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { matchesKey, truncateToWidth, type Component } from "@oh-my-pi/pi-tui";
+import type { ExtensionAPI, ExtensionContext, ExtensionRows } from "@oh-my-pi/pi-coding-agent";
+import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
+import { truncate } from "@oh-my-pi/pi-tui/text/width";
 import { connectSharedDisplay, type SharedDisplayPublisher } from "@codesook/omp-shared-display/client";
 import { CODESOOK_OMP_CONFIG_CHANGED, isRecord, readCodesookOmpConfig } from "@codesook/omp-shared-display/config-store";
 import { readIntegrationSettings, resolveIntegrationProject, setProjectIntegrationPolicy, type IntegrationPolicy, type IntegrationVisibility } from "@codesook/omp-shared-display/project-integrations";
@@ -191,27 +192,28 @@ export default function beadsExtension(pi: ExtensionAPI, options: BeadsOptions =
 		await refresh(ctx);
 	};
 	const showStatus = async (ctx: ExtensionContext): Promise<void> => {
-		if (!ctx.hasUI || typeof ctx.ui.custom !== "function") {
+		if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui.custom !== "function") {
 			const current = await refresh(ctx);
 			if (current) ctx.ui.notify(formatBeadsStatus(current), "info");
 			return;
 		}
-		await ctx.ui.custom<void>((tui, theme, _keys, done) => {
+		await ctx.ui.custom<void>((ui, theme, _keys, done) => {
 			let text = "Loading…";
 			let closed = false;
 			void refresh(ctx).then(current => {
 				if (closed) return;
 				text = current ? formatBeadsStatus(current) : "Project changed during inspection; run /beads status again.";
-				tui.requestRender();
+				ui.requestRender();
 			});
-			const component: Component = {
-				render: width => [theme.fg("accent", theme.bold("Beads Status")), ...text.split("\n").map(line => truncateToWidth(line, width)), "", theme.fg("dim", "Enter/Esc close")],
+			const rows: ExtensionRows = {
+				render: width => [theme.fg("accent", theme.bold("Beads Status")), ...text.split("\n").map(line => truncate(line, width)), "", theme.fg("dim", "Enter/Esc close")],
 				handleInput: data => {
-					if (matchesKey(data, "enter") || matchesKey(data, "escape")) { closed = true; done(undefined); }
+					const key = decodeKey(data, { kitty: false, backspaceIsCtrl: false })?.id;
+					if (key === "enter" || key === "escape") { closed = true; done(undefined); }
 				},
-				invalidate() {},
+				dispose: () => { closed = true; },
 			};
-			return component;
+			return rows;
 		}, { overlay: true });
 	};
 	const taskView = async (ctx: ExtensionContext, current: BeadsStatus | undefined): Promise<TaskLine[]> => {
@@ -225,12 +227,12 @@ export default function beadsExtension(pi: ExtensionAPI, options: BeadsOptions =
 		}
 	};
 	const showTasks = async (ctx: ExtensionContext): Promise<void> => {
-		if (!ctx.hasUI || typeof ctx.ui.custom !== "function") {
+		if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui.custom !== "function") {
 			const lines = await taskView(ctx, await refresh(ctx, { quiet: true }));
 			ctx.ui.notify(lines.map(line => line.text).join("\n"), "info");
 			return;
 		}
-		await ctx.ui.custom<void>((tui, theme, _keys, done) => {
+		await ctx.ui.custom<void>((ui, theme, _keys, done) => {
 			let lines: TaskLine[] = [{ kind: "note", text: "Loading…" }];
 			let offset = 0;
 			let closed = false;
@@ -240,38 +242,39 @@ export default function beadsExtension(pi: ExtensionAPI, options: BeadsOptions =
 				void taskView(ctx, current).then(next => {
 					if (closed || mine !== load) return;
 					lines = next;
-					tui.requestRender();
+					ui.requestRender();
 				});
 			};
 			changeListeners.add(reload);
 			void refresh(ctx, { quiet: true }).then(reload);
-			const pageRows = (): number => Math.max(3, tui.terminal.rows - 6);
-			const component: Component = {
+			const pageRows = (): number => Math.max(3, ui.size().rows - 6);
+			const rows: ExtensionRows = {
 				render: width => {
-					const rows = pageRows();
-					offset = Math.min(offset, Math.max(0, lines.length - rows));
-					const shown = lines.slice(offset, offset + rows);
-					const scrollable = lines.length > rows;
+					const page = pageRows();
+					offset = Math.min(offset, Math.max(0, lines.length - page));
+					const shown = lines.slice(offset, offset + page);
+					const scrollable = lines.length > page;
 					return [
 						theme.fg("accent", theme.bold("Beads Tasks")),
-						...shown.map(line => line.kind === "heading" ? theme.bold(truncateToWidth(line.text, width)) : truncateToWidth(line.text, width)),
+						...shown.map(line => line.kind === "heading" ? theme.bold(truncate(line.text, width)) : truncate(line.text, width)),
 						"",
-						theme.fg("dim", truncateToWidth(`${scrollable ? "Up/Down scroll · " : ""}Enter/Esc close${scrollable ? ` · ${offset + 1}-${offset + shown.length} of ${lines.length}` : ""}`, width)),
+						theme.fg("dim", truncate(`${scrollable ? "Up/Down scroll · " : ""}Enter/Esc close${scrollable ? ` · ${offset + 1}-${offset + shown.length} of ${lines.length}` : ""}`, width)),
 					];
 				},
 				handleInput: data => {
-					if (matchesKey(data, "enter") || matchesKey(data, "escape")) {
+					const key = decodeKey(data, { kitty: false, backspaceIsCtrl: false })?.id;
+					if (key === "enter" || key === "escape") {
 						closed = true;
 						changeListeners.delete(reload);
 						done(undefined);
-					} else if (matchesKey(data, "up") || matchesKey(data, "down")) {
-						offset = Math.max(0, Math.min(offset + (matchesKey(data, "up") ? -1 : 1), lines.length - pageRows()));
-						tui.requestRender();
+					} else if (key === "up" || key === "down") {
+						offset = Math.max(0, Math.min(offset + (key === "up" ? -1 : 1), lines.length - pageRows()));
+						ui.requestRender();
 					}
 				},
-				invalidate() {},
+				dispose: () => { closed = true; changeListeners.delete(reload); },
 			};
-			return component;
+			return rows;
 		}, { overlay: true });
 	};
 	type InitializeOutcome = "ready" | "cancelled" | "failed";
