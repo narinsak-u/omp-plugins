@@ -85,8 +85,7 @@ export default function skillStatsExtension(pi: ExtensionAPI, options: SkillStat
 		}
 	};
 
-	// `ctx.agent` exists from OMP 18.3.2; an older host has none, so its session counts as the main agent.
-	const isSubagent = (ctx: ExtensionContext): boolean => "agent" in ctx && isRecord(ctx.agent) && ctx.agent.kind === "sub";
+	const isSubagent = (ctx: ExtensionContext): boolean => ctx.agent.kind === "sub";
 
 	pi.on("session_start", (_event, ctx) => void (activeContext = ctx));
 	pi.on("session_switch", (_event, ctx) => void (activeContext = ctx));
@@ -151,7 +150,7 @@ export default function skillStatsExtension(pi: ExtensionAPI, options: SkillStat
 			env: skillEnv(home),
 			now: clock(),
 		});
-		if (!ctx.hasUI || typeof ctx.ui.custom !== "function") notify(ctx, report.lines.join("\n"));
+		if (ctx.mode !== "tui") notify(ctx, report.lines.join("\n"));
 		else await showReportOverlay(ctx, report, copyToClipboard);
 	};
 
